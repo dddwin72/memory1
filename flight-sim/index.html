@@ -160,14 +160,6 @@ const softTex = canvasTex(64, 64, (g, w) => {
   gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(.4, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = gr; g.fillRect(0, 0, w, w);
 });
-const cloudTex = canvasTex(128, 128, (g, w) => {
-  for (let i = 0; i < 14; i++) {
-    const x = rand(30, 98), y = rand(45, 85), r = rand(18, 34);
-    const gr = g.createRadialGradient(x, y, 0, x, y, r);
-    gr.addColorStop(0, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
-  }
-});
 const groundTex = canvasTex(512, 512, (g, w) => {
   g.fillStyle = '#5f7a3c'; g.fillRect(0, 0, w, w);
   const cols = ['#6b8644', '#566f35', '#7a8a4a', '#8a8150', '#4f6a33', '#71904b'];
@@ -184,23 +176,58 @@ groundTex.wrapS = groundTex.wrapT = THREE.RepeatWrapping;
 groundTex.repeat.set(110, 110);
 groundTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
 // ---------------- 하늘 / 조명 ----------------
+const SUN_DIR = new V3(.6, .62, .4).normalize();   // 태양 고도 약 40°
+const SKYB_U = { sunDir: { value: SUN_DIR }, zenith: { value: new THREE.Color(0x1b52ad) }, horizon: { value: new THREE.Color(0x8db3dc) }, haze: { value: new THREE.Color(FOG_COLOR) }, alt: { value: 0 }, time: { value: 0 }, fogCol: { value: new THREE.Color(FOG_COLOR) }, whiteout: { value: 0 } };
+const skyBakeScene = new THREE.Scene();
+skyBakeScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false, uniforms: SKYB_U,
+  vertexShader: 'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform vec3 sunDir; uniform vec3 zenith; uniform vec3 horizon; uniform vec3 haze; uniform float alt; uniform float time; uniform vec3 fogCol; uniform float whiteout;
+varying vec3 vDir;
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }
+float fbm(vec2 p){ float v = 0.0, a = 0.5; for (int i = 0; i < 3; i++){ v += a * noise(p); p = p * 2.03 + 17.1; a *= 0.5; } return v * 1.15; }
+void main(){
+  vec3 d = normalize(vDir); float h = d.y, cs = dot(d, sunDir), t = clamp(h, 0.0, 1.0);
+  vec3 col = mix(horizon, zenith, pow(t, 0.5));
+  col = mix(col, zenith * 0.6, clamp(alt / 15000.0, 0.0, 0.55) * pow(t, 0.7));
+  col = mix(col, haze, exp(-max(h, 0.0) * 14.0) * (0.85 - clamp(alt / 20000.0, 0.0, 0.4)));
+  float sc = max(cs, 0.0);
+  if (h > 0.01) {
+    vec2 uv = d.xz / (h + 0.06) * 1.3 + vec2(time * 0.004, time * 0.0012);
+    float c = smoothstep(0.56, 0.88, fbm(uv * vec2(0.8, 3.2))) * 0.36 * smoothstep(0.01, 0.2, h);
+    col = mix(col, vec3(0.97, 0.98, 1.0) + vec3(0.15, 0.12, 0.08) * pow(sc, 6.0), c);
+  }
+  col = mix(col, haze, smoothstep(0.0, -0.06, h));
+  gl_FragColor = vec4(col, 1.0);
+}`
+})));
+const skyRT = new THREE.WebGLCubeRenderTarget(256, { generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+const skyCubeCam = new THREE.CubeCamera(1, 1000, skyRT); skyBakeScene.add(skyCubeCam);
+const SKY_U = { cube: { value: skyRT.texture }, sunDir: { value: SUN_DIR }, fogCol: { value: new THREE.Color(FOG_COLOR) }, whiteout: { value: 0 } };
 const sky = new THREE.Mesh(new THREE.SphereGeometry(30000, 32, 16), new THREE.ShaderMaterial({
-  side: THREE.BackSide, depthWrite: false, fog: false,
-  uniforms: { top: { value: new THREE.Color(0x2f6fc0) }, hor: { value: new THREE.Color(FOG_COLOR) } },
-  vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
-  fragmentShader: 'uniform vec3 top; uniform vec3 hor; varying vec3 vP; void main(){ float h = normalize(vP).y; float t = pow(clamp(h*1.6,0.0,1.0),0.6); gl_FragColor = vec4(mix(hor, top, t),1.0); }'
+  side: THREE.BackSide, depthWrite: false, fog: false, uniforms: SKY_U,
+  vertexShader: 'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform samplerCube cube; uniform vec3 sunDir; uniform vec3 fogCol; uniform float whiteout; varying vec3 vDir;
+void main(){
+  vec3 d = normalize(vDir); vec3 col = textureCube(cube, d).rgb; float cs = dot(d, sunDir), sc = max(cs, 0.0);
+  col += vec3(1.0, 0.9, 0.75) * (pow(sc, 5.0) * 0.14 + pow(sc, 48.0) * 0.3 + pow(sc, 900.0) * 0.6);
+  col = mix(col, vec3(1.0, 0.98, 0.93) * 1.5, smoothstep(0.99962, 0.9998, cs));
+  col = mix(col, fogCol, whiteout);
+  col += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+  gl_FragColor = vec4(col, 1.0);
+}`
 }));
+let skyBakeT = 0, skyBakeAlt = -1e9;
 sky.renderOrder = -1;
 scene.add(sky);
-scene.add(new THREE.HemisphereLight(0xd8ecff, 0x56653d, 0.85));
-const SUN_DIR = new V3(.55, .82, .3).normalize();
-const sun = new THREE.DirectionalLight(0xfff3dd, 0.95); sun.position.copy(SUN_DIR).multiplyScalar(3000); scene.add(sun); scene.add(sun.target);
+scene.add(new THREE.HemisphereLight(0xd4e6ff, 0x56653d, 0.82));
+const sun = new THREE.DirectionalLight(0xfff0d8, 1.05); sun.position.copy(SUN_DIR).multiplyScalar(3000); scene.add(sun); scene.add(sun.target);
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
 sun.castShadow = true; { const sz = matchMedia('(pointer:coarse)').matches ? 1024 : 2048; sun.shadow.mapSize.set(sz, sz); }
 Object.assign(sun.shadow.camera, { left: -420, right: 420, top: 420, bottom: -420, near: 100, far: 6000 }); sun.shadow.camera.updateProjectionMatrix();
 sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.4;
-const sunSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: softTex, color: 0xfff6d8, fog: false, depthWrite: false, blending: THREE.AdditiveBlending }));
-sunSprite.scale.set(3500, 3500, 1); scene.add(sunSprite);
 
 // ---------------- 지형 ----------------
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(70000, 70000), new THREE.MeshLambertMaterial({ map: groundTex }));
@@ -242,11 +269,141 @@ function terrainHeight(x, z) {
   }
   tree.castShadow = true; scene.add(tree);
 }
-// 구름
-for (let i = 0; i < 90; i++) {
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: cloudTex, color: 0xffffff, transparent: true, opacity: rand(.6, .95), depthWrite: false }));
-  const sz = rand(900, 2200); s.scale.set(sz, sz * .55, 1);
-  s.position.set(rand(-20000, 20000), rand(2200, 4200), rand(-26000, 8000)); scene.add(s);
+// 적운: 구름마다 여러 개의 빌보드 퍼프(인스턴스 1회 드로우), 태양 방향 음영, 뒤에서 앞으로 정렬
+const CLOUD_TEX = canvasTex(512, 512, (G) => {
+  for (let f = 0; f < 4; f++) {
+    const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
+    for (let i = 0; i < 26; i++) {
+      const a = rand(0, 6.28), r = Math.sqrt(Math.random()) * 62, x = 128 + Math.cos(a) * r, y = 128 + Math.sin(a) * r * .8, rr = rand(26, 54), v = rand(185, 255) | 0;
+      const gr = g.createRadialGradient(x, y, 0, x, y, rr); gr.addColorStop(0, `rgba(${v},${v},${v},.55)`); gr.addColorStop(.6, `rgba(${v},${v},${v},.3)`); gr.addColorStop(1, `rgba(${v},${v},${v},0)`);
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, rr, 0, 7); g.fill();
+    }
+    g.globalCompositeOperation = 'destination-in';
+    const m = g.createRadialGradient(128, 128, 60, 128, 128, 124); m.addColorStop(0, 'rgba(0,0,0,1)'); m.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = m; g.fillRect(0, 0, 256, 256);
+    G.drawImage(c, (f % 2) * 256, Math.floor(f / 2) * 256);
+  }
+});
+const cloudPuffs = [], clouds = [];
+{
+  const sunH = new V3(SUN_DIR.x, 0, SUN_DIR.z).normalize();
+  for (let c = 0; c < 46; c++) {
+    const big = Math.random() < .12, cx = rand(-24000, 24000), cz = rand(-30000, 12000), base = rand(1700, 2500);
+    const W = big ? rand(1300, 2000) : rand(500, 1300), Hh = big ? rand(800, 1300) : rand(250, 650), D = W * rand(.6, 1);
+    clouds.push({ x: cx, y: base + Hh * .45, z: cz, rx: W * .5, ry: Hh * .55 + 40, rz: D * .5 });
+    const n = Math.round((big ? 14 : 6) + W / 170);
+    for (let i = 0; i < n; i++) {
+      const a = rand(0, 6.28), rr = Math.sqrt(Math.random()), px = Math.cos(a) * rr * W * .45, pz = Math.sin(a) * rr * D * .45;
+      const py = Math.pow(Math.random(), 1.3) * Hh * (.3 + .7 * (1 - rr * rr)), rel = py / Hh;
+      const s = rand(.42, .62) * Math.min(W, Hh * 2.4) * (1 - .3 * rel);
+      const side = (px * sunH.x + pz * sunH.z) / (W * .45);
+      cloudPuffs.push({ x: cx + px, y: base + py + s * .22, z: cz + pz, s, shade: clamp(.28 + .55 * rel + .25 * side, 0, 1), rot: rand(0, 6.28), frame: (Math.random() * 4) | 0, asp: 1 });
+    }
+    for (let i = 0; i < Math.max(2, Math.round(W / 320)); i++) { // 평평하고 어두운 밑면
+      const a = rand(0, 6.28), rr = Math.sqrt(Math.random()) * .75;
+      cloudPuffs.push({ x: cx + Math.cos(a) * rr * W * .45, y: base + 25, z: cz + Math.sin(a) * rr * D * .45, s: rand(.4, .55) * W, shade: .06, rot: rand(-.2, .2), frame: (Math.random() * 4) | 0, asp: .42 });
+    }
+  }
+}
+const CN = cloudPuffs.length;
+const cloudGeo = new THREE.InstancedBufferGeometry();
+{ const q = new THREE.CircleGeometry(.5 / Math.cos(Math.PI / 8), 8), pa = q.attributes.position, uv = q.attributes.uv; for (let i = 0; i < pa.count; i++) uv.setXY(i, pa.getX(i) + .5, pa.getY(i) + .5);
+  cloudGeo.index = q.index; cloudGeo.setAttribute('position', pa); cloudGeo.setAttribute('uv', uv); }
+const CA = { iPos: new Float32Array(CN * 3), iSize: new Float32Array(CN), iShade: new Float32Array(CN), iRot: new Float32Array(CN), iFrame: new Float32Array(CN), iAsp: new Float32Array(CN) };
+for (const k in CA) cloudGeo.setAttribute(k, new THREE.InstancedBufferAttribute(CA[k], k === 'iPos' ? 3 : 1).setUsage(THREE.DynamicDrawUsage));
+cloudGeo.instanceCount = CN;
+const CLOUD_U = { map: { value: CLOUD_TEX }, sunDir: { value: SUN_DIR }, wind: { value: new V3() }, fogColor: { value: new THREE.Color(FOG_COLOR) }, fogNear: { value: 2500 }, fogFar: { value: 24000 },
+  litCol: { value: new THREE.Color(1, .99, .965) }, shadowCol: { value: new THREE.Color(.55, .61, .7) } };
+const cloudMesh = new THREE.Mesh(cloudGeo, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: CLOUD_U,
+  vertexShader: `attribute vec3 iPos; attribute float iSize; attribute float iShade; attribute float iRot; attribute float iFrame; attribute float iAsp;
+uniform vec3 sunDir; uniform vec3 wind; varying vec2 vUv; varying float vShade; varying float vDepth; varying float vBack; varying float vFrame; varying float vNear;
+void main(){
+  vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]), up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+  float c = cos(iRot), s = sin(iRot); vec2 p = vec2(c * position.x - s * position.y, s * position.x + c * position.y) * iSize; p.y *= iAsp;
+  vec3 ctr = iPos + wind;
+  float dc = distance(ctr, cameraPosition);
+  if (dc < iSize * 0.7) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }   // 아주 가까운 퍼프는 그리지 않음 (구름 속은 안개로 표현)
+  vNear = smoothstep(0.7, 1.4, dc / iSize);
+  vec3 wp = ctr + right * p.x + up * p.y;
+  vec4 mv = viewMatrix * vec4(wp, 1.0); gl_Position = projectionMatrix * mv;
+  vUv = uv; vShade = iShade; vDepth = -mv.z; vFrame = iFrame; vBack = dot(normalize(ctr - cameraPosition), sunDir);
+}`,
+  fragmentShader: `uniform sampler2D map; uniform vec3 fogColor; uniform float fogNear; uniform float fogFar; uniform vec3 litCol; uniform vec3 shadowCol;
+varying vec2 vUv; varying float vShade; varying float vDepth; varying float vBack; varying float vFrame; varying float vNear;
+void main(){
+  vec2 q = clamp(vUv, 0.004, 0.996), uv = vec2((mod(vFrame, 2.0) + q.x) * 0.5, 0.5 * (1.0 - floor(vFrame / 2.0)) + q.y * 0.5);
+  vec4 t = texture2D(map, uv);
+  float a = t.a * vNear; if (a < 0.01) discard;
+  vec3 col = mix(shadowCol, litCol, clamp(vShade + (t.r - 0.85) * 0.9, 0.0, 1.0));
+  col += vec3(1.0, 0.94, 0.82) * pow(max(vBack, 0.0), 10.0) * (1.0 - t.a) * 1.1;
+  float f = smoothstep(fogNear, fogFar, vDepth); col = mix(col, fogColor, f);
+  gl_FragColor = vec4(col, a * (1.0 - f * 0.5));
+}` }));
+cloudMesh.frustumCulled = false; cloudMesh.renderOrder = 1; scene.add(cloudMesh);
+const cloudOrder = Array.from({ length: CN }, (_, i) => i), cloudD = new Float32Array(CN);
+const WIND = new V3(5, 0, 2);   // 바람 (m/s)
+let cloudSortT = 0, cloudFog = 0, skyTime = 0;
+const CLOUD_WHITE = new THREE.Color(0xdde2e8);
+function updateSky(dt) {
+  skyTime += dt;
+  const c = camera.position, w = CLOUD_U.wind.value.copy(WIND).multiplyScalar(skyTime);
+  // 고도에 따른 가시거리 / 하늘 색
+  // 구름 속 통과: 바깥 세상이 안개로 하얗게 (조종석은 그대로)
+  let inside = 0;
+  for (const cl of clouds) {
+    const qx = (c.x - cl.x - w.x) / cl.rx, qy = (c.y - cl.y) / cl.ry, qz = (c.z - cl.z - w.z) / cl.rz, q = qx * qx + qy * qy + qz * qz;
+    if (q < 1.25) inside = Math.max(inside, clamp((1.25 - q) / .6, 0, 1));
+  }
+  cloudFog += (inside - cloudFog) * Math.min(1, dt * 4);
+  // 고도에 따른 가시거리 (연무층 위로 올라가면 멀리 보임)
+  const alt = clamp(c.y, 0, 14000), nNear = 2500 + alt * .6, nFar = 24000 + alt * 1.5;
+  scene.fog.near = nNear * (1 - cloudFog); scene.fog.far = nFar * Math.pow(260 / nFar, cloudFog);
+  scene.fog.color.setHex(FOG_COLOR).lerp(CLOUD_WHITE, cloudFog);
+  SKY_U.whiteout.value = cloudFog; SKY_U.fogCol.value.copy(scene.fog.color);
+  skyBakeT -= dt;   // 하늘(그라데이션·연무·권운)은 큐브맵에 가끔만 다시 그림
+  if (skyBakeT <= 0 || Math.abs(alt - skyBakeAlt) > 150) { skyBakeT = 2; skyBakeAlt = alt; SKYB_U.alt.value = alt; SKYB_U.time.value = skyTime; skyCubeCam.update(renderer, skyBakeScene); }
+  CLOUD_U.fogNear.value = scene.fog.near; CLOUD_U.fogFar.value = scene.fog.far; CLOUD_U.fogColor.value.copy(scene.fog.color);
+  for (const s of [FXF, FXS]) { s.mat.uniforms.fogNear.value = scene.fog.near; s.mat.uniforms.fogFar.value = scene.fog.far; s.mat.uniforms.fogColor.value.copy(scene.fog.color); }
+  // 뒤에서 앞으로 정렬 (0.1초마다)
+  cloudSortT -= dt; if (cloudSortT > 0) return; cloudSortT = .1;
+  for (let i = 0; i < CN; i++) { const p = cloudPuffs[i], dx = p.x + w.x - c.x, dy = p.y - c.y, dz = p.z + w.z - c.z; cloudD[i] = dx * dx + dy * dy + dz * dz; }
+  cloudOrder.sort((a, b) => cloudD[b] - cloudD[a]);
+  for (let k = 0; k < CN; k++) {
+    const p = cloudPuffs[cloudOrder[k]];
+    CA.iPos[k * 3] = p.x; CA.iPos[k * 3 + 1] = p.y; CA.iPos[k * 3 + 2] = p.z;
+    CA.iSize[k] = p.s; CA.iShade[k] = p.shade; CA.iRot[k] = p.rot; CA.iFrame[k] = p.frame; CA.iAsp[k] = p.asp;
+  }
+  for (const k in CA) cloudGeo.attributes[k].needsUpdate = true;
+}
+const _sv1 = new V3(), _sv2 = new V3();
+function sunBlockedByCloud() { // 시선이 구름(타원체)을 지나면 태양이 가려짐
+  const c = camera.position, w = CLOUD_U.wind.value; let k = 1;
+  for (const cl of clouds) {
+    const ox = (c.x - cl.x - w.x) / cl.rx, oy = (c.y - cl.y) / cl.ry, oz = (c.z - cl.z - w.z) / cl.rz;
+    const dx = SUN_DIR.x / cl.rx, dy = SUN_DIR.y / cl.ry, dz = SUN_DIR.z / cl.rz;
+    const A = dx * dx + dy * dy + dz * dz, B = 2 * (ox * dx + oy * dy + oz * dz), C = ox * ox + oy * oy + oz * oz - .8;
+    const disc = B * B - 4 * A * C; if (disc > 0 && (-B + Math.sqrt(disc)) > 0) k *= .15;
+  }
+  return k;
+}
+function drawSunGlare(g, cx, cy, hudBot) {
+  _sv1.copy(camera.position).addScaledVector(SUN_DIR, 20000); proj(_sv1, P);
+  if (!P.on) return;
+  camera.getWorldDirection(_sv2); const facing = _sv2.dot(SUN_DIR);
+  let k = clamp((facing - .55) / .45, 0, 1) * (1 - cloudFog);
+  if (k <= 0 || P.y > hudBot || P.x < -W * .2 || P.x > W * 1.2 || P.y < -H * .2) return;
+  k *= sunBlockedByCloud(); if (k < .02) return;
+  const R = Math.max(W, H);
+  g.save(); g.globalCompositeOperation = 'lighter';
+  let gr = g.createRadialGradient(P.x, P.y, 0, P.x, P.y, R * .35);
+  gr.addColorStop(0, `rgba(255,250,235,${.55 * k})`); gr.addColorStop(.15, `rgba(255,236,200,${.2 * k})`); gr.addColorStop(1, 'rgba(255,230,200,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  for (const [t, r, col, a] of [[.45, .025, '255,220,160', .22], [.8, .05, '160,255,200', .12], [1.15, .018, '255,180,120', .25], [1.4, .08, '170,150,255', .09], [1.85, .035, '120,200,255', .16]]) {
+    const x = P.x + (cx - P.x) * t * 1.6, y = P.y + (cy - P.y) * t * 1.6, rr = R * r;
+    gr = g.createRadialGradient(x, y, 0, x, y, rr); gr.addColorStop(0, `rgba(${col},${a * k})`); gr.addColorStop(.7, `rgba(${col},${a * k * .5})`); gr.addColorStop(1, `rgba(${col},0)`);
+    g.fillStyle = gr; g.beginPath(); g.arc(x, y, rr, 0, 7); g.fill();
+  }
+  g.restore();
 }
 
 // ---------------- 파티클 / 폭발 효과 (GPU 포인트: 가산(불꽃) 1회 + 일반(연기) 1회 드로우) ----------------
@@ -1848,6 +2005,7 @@ function drawHUD(dt) {
   const ppd = FPX * DEG;
 
   // 피격 비네트
+  drawSunGlare(g, cx, cy, cy + FPX * .265);
   if (flashFx > 0) { g.fillStyle = `rgba(255,214,160,${flashFx})`; g.fillRect(0, 0, W, H); }
   if (hurtFlash > 0) {
     const gr = g.createRadialGradient(cx, cy, S * .25, cx, cy, Math.max(W, H) * .75);
@@ -2527,7 +2685,7 @@ function frame(now) {
   }
   if (state !== 'menu') applyCamera(state === 'play' ? dt : 0);
   sky.position.copy(camera.position);
-  sunSprite.position.copy(camera.position).addScaledVector(SUN_DIR, 28000);
+  updateSky(dt);
   updateAirbase(dt);
   updateAudio(dt);
   renderer.clear(); renderer.render(scene, camera);
