@@ -1198,9 +1198,9 @@ function updateAudio(dt) {
   const t = AC.currentTime, P = player, on = state === 'play' && P.alive;
   const tc = (prm, v, k) => prm.setTargetAtTime(v, t, k || .08);
   // 엔진 회전수: 스로틀을 따라 천천히 올라가고(스풀업) 내려감
-  const target = on ? .62 + P.throttle * .38 : 0;
+  const target = on && P.fuel > 0 ? .62 + P.throttle * .38 : on ? .1 : 0;
   P.rpm = (P.rpm || 0) + (target - (P.rpm || 0)) * Math.min(1, dt * (target > (P.rpm || 0) ? .8 : 1.3));
-  P.abLvl = (P.abLvl || 0) + ((on && P.throttle > .95 ? 1 : 0) - (P.abLvl || 0)) * Math.min(1, dt * 2.5);
+  P.abLvl = (P.abLvl || 0) + ((on && P.fuel > 0 && P.throttle > .95 ? 1 : 0) - (P.abLvl || 0)) * Math.min(1, dt * 2.5);
   const rpm = P.rpm, r2 = rpm * rpm;
   tc(SND.rumG.gain, on ? .08 + r2 * .22 : 0); tc(SND.rumF.frequency, 80 + rpm * 170);
   tc(SND.coreG.gain, on ? r2 * r2 * .08 : 0); tc(SND.coreF.frequency, 280 + rpm * 950);
@@ -1465,9 +1465,11 @@ function buildMissile(color) {
 const player = {
   pos: new V3(), quat: new Q(), vel: new V3(), speed: 0, throttle: 0, hp: 100, alive: true, onGround: true,
   ammo: null, breakT: 0, breakDir: 0, breakCd: 0, breakSide: new V3(), gunCd: 0, hp_i: 1, gLoad: 1,
-  airTarget: null, airLockT: 0, gndTarget: null, gndLockT: 0, airborneT: 0, tookOff: false, landedT: 0
+  airTarget: null, airLockT: 0, gndTarget: null, gndLockT: 0, airborneT: 0, tookOff: false, landedT: 0,
+  fuel: 5000, fuelFlow: 0, n2: 0, aoa: 0, bingo: false, flameout: false
 };
 const MAXAMMO = { gun: 900, aam: 6, agm: 4, bomb: 8, flare: 40 };
+const FUEL_MAX = 5000, BINGO_FUEL = 1200;   // kg (내부 연료)
 let enemies = [], grounds = [], missiles = [], bullets = [], bombs = [], flares = [];
 let state = 'menu', score = 0, wave = 0, waveTimer = 0, kills = 0, shake = 0, hurtFlash = 0, gameTime = 0;
 let msgs = [], deadTimer = 0, missionDone = false, oobT = 0;
@@ -2176,6 +2178,7 @@ function resetPlayer() {
   player.speed = 0; player.throttle = 0; player.hp = 100; player.alive = true; player.onGround = true; player.gLoad = 1;
   player.ammo = Object.assign({}, MAXAMMO); player.breakT = 0; player.breakCd = 0; player.airborneT = 0; player.tookOff = false;
   player.airTarget = null; player.gndTarget = null; player.airLockT = player.gndLockT = 0; player.landedT = 0;
+  player.fuel = FUEL_MAX; player.bingo = player.flameout = false; player.n2 = 0; player.aoa = 0;
 }
 function damagePlayer(d) {
   if (!player.alive || state !== 'play') return;
@@ -2206,8 +2209,16 @@ function updatePlayer(dt) {
   getInput(dt);
   if (!player.alive) { player.pos.addScaledVector(player.vel, dt); player.vel.y -= 9.8 * dt; player.vel.multiplyScalar(1 - .5 * dt); if (player.pos.y < 2) { player.pos.y = 2; player.vel.set(0, 0, 0); } return; }
   player.throttle = clamp(player.throttle + inp.thr * .55 * dt, 0, 1);
+  // 연료: 스로틀·애프터버너에 따라 소모, 고갈되면 엔진 정지(활공)
+  const lit = player.fuel > 0;
+  player.fuelFlow = lit ? .16 + player.throttle * .8 + (player.throttle > .95 ? 2.2 : 0) : 0;
+  player.fuel = Math.max(0, player.fuel - player.fuelFlow * dt);
+  if (!player.bingo && player.fuel < BINGO_FUEL && player.tookOff) { player.bingo = true; showMsg('BINGO 연료 — 기지로 귀환하라', 4, '#ffcc40'); }
+  if (!lit && !player.flameout) { player.flameout = true; showMsg('연료 고갈 — 엔진 정지! 활공하여 착륙하라', 5, '#ff6a50'); }
+  const n2T = lit ? .62 + player.throttle * .38 : .1;
+  player.n2 += (n2T - player.n2) * Math.min(1, dt * (n2T > player.n2 ? .8 : 1.3));
   const fwd = _fwd();
-  let acc = player.throttle * (player.onGround ? 11 : 21) - DRAG * player.speed * player.speed - 9.8 * fwd.y;
+  let acc = (lit ? player.throttle : 0) * (player.onGround ? 11 : 21) - DRAG * player.speed * player.speed - 9.8 * fwd.y;
   if (player.onGround) acc -= .6 + (player.throttle < .05 ? 6 : 0);
   player.speed = Math.max(0, player.speed + acc * dt);
   const sf = clamp((player.speed - 35) / 110, 0, 1);
@@ -2225,13 +2236,14 @@ function updatePlayer(dt) {
     // 재무장
     if (player.tookOff && player.speed < 8) {
       player.landedT += dt;
-      if (player.landedT > 1.5) { player.landedT = -999; player.ammo = Object.assign({}, MAXAMMO); player.hp = 100; showMsg('재무장·수리 완료. 다시 이륙하세요', 3, '#5dff8a'); }
+      if (player.landedT > 1.5) { player.landedT = -999; player.ammo = Object.assign({}, MAXAMMO); player.hp = 100; player.fuel = FUEL_MAX; player.bingo = player.flameout = false; showMsg('재무장·급유·수리 완료. 다시 이륙하세요', 3, '#5dff8a'); }
     }
   } else {
     player.airborneT += dt;
     let pr = inp.pitch * 1.15 * sf, rr = inp.roll * 2.7 * (.35 + .65 * sf), yr = inp.yaw * .35 * sf;
     if (player.breakT > 0) { player.breakT -= dt; rr = player.breakDir * 5.6; pr = .75 * sf; }
     player.gLoad += (clamp(1 + pr * player.speed * .03, -3, 9) - player.gLoad) * Math.min(1, dt * 4);
+    player.aoa = clamp(2.4 * player.gLoad * (170 / Math.max(player.speed, 40)) ** 2, -6, 28);   // 받음각 추정 (양력계수 ∝ G/V²)
     _e.set(pr * dt, -yr * dt, -rr * dt, 'XYZ'); _q.setFromEuler(_e); player.quat.multiply(_q);
     _r.set(1, 0, 0).applyQuaternion(player.quat);
     _q.setFromAxisAngle(UP, _r.y * .6 * sf * dt); player.quat.premultiply(_q);
@@ -2266,7 +2278,7 @@ function updatePlayer(dt) {
   if (player.pos.y > 13000) { player.pos.y = 13000; }
   if (Math.hypot(player.pos.x, player.pos.z + 6000) > 22000) { oobT -= dt; if (oobT <= 0) { oobT = 3; showMsg('작전 구역 이탈 — 선회하여 복귀하라', 2.5, '#ffcc40'); } }
   player.breakCd -= dt;
-  if (player.onGround) player.gLoad = 1;
+  if (player.onGround) { player.gLoad = 1; player.aoa = 0; }
 
   // 기관포
   player.gunCd -= dt;
@@ -2613,6 +2625,70 @@ function txt(s, x, y, size, color, align, base) {
   hud.font = `600 ${size}px ui-monospace,Menlo,Consolas,monospace`; hud.fillStyle = color || HUDC;
   hud.textAlign = align || 'left'; hud.textBaseline = base || 'middle'; hud.fillText(s, x, y);
 }
+// ---- 첨단 HUD 기호: 비행경로 표시기·에너지 캐럿, 마하/G/받음각, 목표 데이터 블록, 발사 가능 구역(DLZ), 방위 큐, TTI, 전파고도 ----
+const _hv = new V3(), _hv2 = new V3(), _hz0 = new V3(), HA = { prev: null, fpv: new V3(0, 0, -1), acc: 0, spd: 0, gmax: 1 };
+function wrap180(a) { return ((a + 540) % 360) - 180; }
+function drawHudAdv(g, cx, cy, S, hdg, dt) {
+  const pl = player, kmh = pl.speed * 3.6, tx = cx - S * .42, ax = cx + S * .42, by = isTouch ? cy - S * .08 : cy, blink = Math.sin(gameTime * 14) > 0;
+  // 실제 이동 방향 (비행경로) 과 가속도
+  if (!HA.prev) HA.prev = pl.pos.clone();
+  if (dt > 0) {
+    _hv.copy(pl.pos).sub(HA.prev);
+    if (_hv.lengthSq() > 1e-4 && _hv.lengthSq() < 1e6) HA.fpv.lerp(_hv.normalize(), Math.min(1, dt * 8)).normalize();
+    HA.acc += (clamp((pl.speed - HA.spd) / dt, -40, 40) - HA.acc) * Math.min(1, dt * 3); HA.spd = pl.speed;
+  }
+  HA.prev.copy(pl.pos);
+  if (pl.onGround) HA.gmax = 1; else HA.gmax = Math.max(HA.gmax, pl.gLoad || 1);
+  g.strokeStyle = HUDC; g.lineWidth = 1.8;
+  // 비행경로 표시기 (FPM)
+  _hv.copy(camera.position).addScaledVector(HA.fpv, 2000); proj(_hv, P);
+  let fx = cx, fy = cy;
+  if (P.on) { fx = clamp(P.x, cx - S * .3, cx + S * .3); fy = clamp(P.y, cy - S * .3, cy + S * .25); }
+  g.beginPath(); g.arc(fx, fy, 7, 0, 7); g.moveTo(fx - 7, fy); g.lineTo(fx - 19, fy); g.moveTo(fx + 7, fy); g.lineTo(fx + 19, fy); g.moveTo(fx, fy - 7); g.lineTo(fx, fy - 14); g.stroke();
+  const ec = clamp(HA.acc / 9.81 * 22, -16, 16);   // 에너지 캐럿: 위 = 가속, 아래 = 감속
+  g.beginPath(); g.moveTo(fx - 30, fy - ec - 5); g.lineTo(fx - 24, fy - ec); g.lineTo(fx - 30, fy - ec + 5); g.stroke();
+  if (Math.hypot(fx - cx, fy - cy) > 14) { g.beginPath(); g.moveTo(cx - 9, cy); g.lineTo(cx - 3, cy); g.moveTo(cx + 3, cy); g.lineTo(cx + 9, cy); g.moveTo(cx, cy - 9); g.lineTo(cx, cy - 3); g.stroke(); }   // 건 크로스
+  // 마하 · G · 받음각 · 연료
+  const mach = pl.speed / (340 - Math.min(pl.pos.y, 11000) * .004), aoa = pl.aoa || 0;
+  // 좌·우 데이터 열: 속도/고도 박스 바깥쪽 (터치 화면에서는 조작 버튼을 피해 위쪽)
+  const lx = tx - 64, rx = ax + 70, cy0 = isTouch ? by - 70 : by - 8;
+  txt('M ' + mach.toFixed(2), lx, cy0, 12, HUDC, 'right');
+  txt('G ' + (pl.gLoad || 1).toFixed(1) + ' ' + HA.gmax.toFixed(1), lx, cy0 + 14, 12, (pl.gLoad || 1) > 7.5 ? '#ffcc40' : HUDC, 'right');
+  txt('α ' + aoa.toFixed(1), lx, cy0 + 28, 12, aoa > 20 ? '#ffcc40' : HUDC, 'right');
+  if (pl.fuel < BINGO_FUEL && (blink || pl.fuel > 0)) txt(pl.fuel <= 0 ? 'FLAMEOUT' : 'BINGO ' + Math.round(pl.fuel), isTouch ? rx : lx, isTouch ? cy0 - 28 : cy0 + 42, 12, pl.fuel <= 0 ? WARN : '#ffcc40', isTouch ? 'left' : 'right');
+  
+  // 비행 중인 아군 미사일 TTI (명중까지 예상 시간)
+  let ti = 0;
+  for (const m of missiles) {
+    if (m.owner !== 'player' || !m.target || m.target.alive === false || ti >= 3) continue;
+    _hv.copy(m.target.pos).sub(m.pos); const d = _hv.length(); _hv.divideScalar(d || 1);
+    const close = _hv2.copy(m.dir).multiplyScalar(m.speed).sub(m.target.vel || _hz0).dot(_hv);
+    txt((m.kind === 'aam' ? 'AAM' : 'AGM') + ' TTI ' + (close > 30 ? (d / close).toFixed(1) : '--'), rx, cy0 + 56 + ti * 14, 11, HUDC); ti++;
+  }
+  // 전파 고도 (저고도에서만)
+  if (!pl.onGround && (pl.agl ?? 1e4) < 1500) txt('R ' + Math.round(Math.max(0, pl.agl)), rx, cy0 - 14, 12, pl.agl < 150 ? '#ffcc40' : HUDC);
+  // 공중 목표 데이터 블록 + DLZ
+  const t = pl.airTarget;
+  if (t && t.alive && pl.ammo && pl.ammo.aam > 0) {
+    const z = aamDLZ(t), lk = pl.airLockT > AIR_LOCK;
+    txt((z.d / 1000).toFixed(1) + ' KM', rx, cy0, 12, HUDC); txt('VC ' + Math.round(z.vc * 3.6), rx, cy0 + 14, 12, HUDC); txt('ASP ' + z.asp, rx, cy0 + 28, 12, HUDC);
+    const X = ax - 22, top = by - S * .2, bot = by + S * .2, ry = r => bot - clamp(r / 10000, 0, 1) * (bot - top);
+    g.lineWidth = 1.5; g.beginPath(); g.moveTo(X, ry(0)); g.lineTo(X, ry(10000)); g.stroke();
+    g.lineWidth = 4; g.beginPath(); g.moveTo(X, ry(z.rmin)); g.lineTo(X, ry(z.rmax)); g.stroke(); g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(X - 9, ry(z.rmax)); g.lineTo(X + 4, ry(z.rmax)); g.moveTo(X - 6, ry(z.rne)); g.lineTo(X + 4, ry(z.rne)); g.moveTo(X - 9, ry(z.rmin)); g.lineTo(X + 4, ry(z.rmin)); g.stroke();
+    const y = ry(z.d); g.beginPath(); g.moveTo(X - 6, y); g.lineTo(X - 16, y - 6); g.lineTo(X - 16, y + 6); g.closePath(); g.stroke();
+    txt('10', X + 6, ry(10000), 10, HUDC); txt(String(Math.round(z.vc * 3.6 / 10) * 10), X - 19, y, 10, HUDC, 'right');
+    if (lk && z.inZone && blink) txt('SHOOT', cx, by + S * .16, 16, HUDC, 'center');
+    else if (lk && z.d > z.rmax) txt('OUT OF RANGE', cx, by + S * .16, 12, HUDC, 'center');
+  }
+  // 방위 테이프 스티어링 큐: 귀환(H)·적 기지(T)
+  const hy = Math.max(46, cy - S * .42);
+  const cue = (x, z, lab) => {
+    const brg = (Math.atan2(x - pl.pos.x, -(z - pl.pos.z)) / DEG + 360) % 360, dd = wrap180(brg - hdg), px = cx + clamp(dd * 6, -S * .25, S * .25);
+    g.beginPath(); g.moveTo(px, hy - 18); g.lineTo(px - 5, hy - 26); g.lineTo(px + 5, hy - 26); g.closePath(); g.stroke(); txt(lab, px, hy - 34, 10, HUDC, 'center');
+  };
+  cue(0, RW_Z, 'H'); if (grounds.some(x => x.alive)) cue(0, BASE_Z, 'T');
+}
 function drawHUD(dt) {
   const g = hud; g.setTransform(DPR, 0, 0, DPR, 0, 0); g.clearRect(0, 0, W, H);
   if (state === 'menu') return;
@@ -2709,10 +2785,8 @@ function drawHUD(dt) {
   }
   g.restore();
 
-  // 기준선 (조준 십자)
-  g.strokeStyle = HUDC; g.lineWidth = 2;
-  g.beginPath(); g.moveTo(cx - 28, cy); g.lineTo(cx - 10, cy); g.lineTo(cx - 5, cy + 7); g.lineTo(cx, cy); g.lineTo(cx + 5, cy + 7); g.lineTo(cx + 10, cy); g.lineTo(cx + 28, cy); g.stroke();
-  g.beginPath(); g.arc(cx, cy - 40 * 0, 2, 0, 7); g.stroke();
+  // 비행경로 표시기·DLZ·데이터 블록 등 (첨단 HUD 기호)
+  drawHudAdv(g, cx, cy, S, hdg, dt);
   // 기관포 레티클
   g.lineWidth = 1; g.beginPath(); g.arc(cx, cy, 38, 0, 7); g.stroke(); g.lineWidth = 1.5;
   // 경사계
@@ -2825,8 +2899,8 @@ function buildCockpit() {
     g.fillStyle = '#2c3035'; g.fillRect(0, 0, w, h);
     g.globalAlpha = .12; for (let i = 0; i < 1600; i++) { g.fillStyle = Math.random() < .5 ? '#000' : '#888'; g.fillRect(rand(0, w), rand(0, h), 1, 1); } g.globalAlpha = 1;
     g.strokeStyle = '#1a1d20'; g.lineWidth = 2;
-    for (const [x0, y0, x1, y1] of [[-.47, -.005, .47, -.29], [-.31, -.005, -.12, -.29], [.12, -.005, .31, -.29], [-.31, -.06, .31, -.29]]) g.strokeRect(mx(x0), my(y0), mx(x1) - mx(x0), my(y1) - my(y0));
-    g.fillStyle = '#5a6068'; for (const [x, y] of [[-.46, -.015], [.46, -.015], [-.46, -.28], [.46, -.28], [-.3, -.015], [.3, -.015], [-.13, -.07], [.13, -.07]]) { g.beginPath(); g.arc(mx(x), my(y), 2.5, 0, 7); g.fill(); }
+    for (const [x0, y0, x1, y1] of [[-.47, -.005, .47, -.29], [-.335, -.005, .335, -.29], [-.335, -.195, .335, -.29], [.335, -.005, .47, -.17], [-.47, -.005, -.335, -.17]]) g.strokeRect(mx(x0), my(y0), mx(x1) - mx(x0), my(y1) - my(y0));
+    g.fillStyle = '#5a6068'; for (const [x, y] of [[-.46, -.015], [.46, -.015], [-.46, -.28], [.46, -.28], [-.325, -.015], [.325, -.015], [-.325, -.205], [.325, -.205], [-.46, -.16], [.46, -.16]]) { g.beginPath(); g.arc(mx(x), my(y), 2.5, 0, 7); g.fill(); }
     g.fillStyle = '#d8dcd6'; g.font = 'bold 11px Arial, sans-serif'; g.textAlign = 'center';
     const lab = (t, x, y) => g.fillText(t, mx(x), my(y));
     lab('MASTER ARM', -.39, -.205); lab('ARM', -.415, -.225); lab('SAFE', -.365, -.225);
@@ -2850,16 +2924,14 @@ function buildCockpit() {
   const P = new THREE.Group(); P.position.set(0, -.205, -.58); P.rotation.x = -.32; S.add(P);
   box(P, .96, .30, .02, M.panel, 0, -.15, -.01);
   for (const s of [-1, 1]) { const wing = box(P, .26, .30, .02, M.dark, s * .58, -.15, .06, 0, -s * .55); wing.position.z = .05; }
-  // MFD 베젤 + 옵션 버튼
-  const mfdAt = [[-.215, -.11], [0, -.135], [.215, -.11]];
-  for (const [x, y] of mfdAt) {
-    box(P, .175, .175, .018, M.bezel, x, y, .004);
-    for (let i = 0; i < 5; i++) { const o = (i - 2) * .027; box(P, .016, .011, .008, M.btn, x + o, y + .081, .016); box(P, .016, .011, .008, M.btn, x + o, y - .081, .016); box(P, .011, .016, .008, M.btn, x - .081, y + o, .016); box(P, .011, .016, .008, M.btn, x + .081, y + o, .016); }
-    for (const k of [-1, 1]) box(P, .012, .012, .012, M.knob, x + k * .075, y + .075, .016);
+  // 파노라마 디스플레이(PCD) 베젤 + 경고 스트립 + 좌우 보조 디스플레이 베젤
+  box(P, .655, .148, .018, M.bezel, 0, -.116, .004);
+  box(P, .655, .034, .018, M.bezel, 0, -.031, .004);
+  for (const k of [-1, 1]) {
+    box(P, .14, .118, .018, M.bezel, k * .403, -.1, .004);
+    for (let i = 0; i < 4; i++) box(P, .018, .01, .008, M.btn, k * .403 + (i - 1.5) * .028, -.166, .012);
+    box(P, .014, .014, .014, M.knob, k * .318, -.19, .014);
   }
-  // UFCP 키패드
-  box(P, .2, .04, .02, M.bezel, 0, -.026, .004);
-  for (let c = 0; c < 6; c++) box(P, .018, .008, .008, M.btn, -.075 + c * .03, -.041, .016);
   // 스위치, 손잡이
   box(P, .012, .03, .012, M.gear, -.39, -.215, .02, .5); box(P, .03, .018, .01, M.yellow, .39, -.23, .016);
   box(P, .02, .045, .02, M.gear, -.39, -.255, .02); box(P, .02, .045, .02, M.gear, .39, -.255, .02);
@@ -2888,33 +2960,12 @@ function buildCockpit() {
     return { g: c.getContext('2d'), t, w: cw, h: ch };
   };
   const PD = new THREE.Group(); PD.position.copy(P.position); PD.rotation.copy(P.rotation); root.add(PD);
-  const sms = screen(PD, 256, 256, .135, .135, mfdAt[0][0], mfdAt[0][1], .0145);
-  const rdr = screen(PD, 256, 256, .135, .135, mfdAt[1][0], mfdAt[1][1], .0145);
-  const rwr = screen(PD, 256, 256, .135, .135, mfdAt[2][0], mfdAt[2][1], .0145);
-  const ufc = screen(PD, 512, 64, .17, .02, 0, -.021, .0145);
-  const wL = screen(PD, 256, 48, .17, .032, -.215, -.012, .0005);
-  const wR = screen(PD, 256, 48, .17, .032, .215, -.012, .0005);
-  const gL = screen(PD, 384, 128, .15, .05, -.39, -.075, .0005);
-  const gR = screen(PD, 384, 128, .15, .05, .39, -.075, .0005);
-  CP = { root, sms, rdr, rwr, ufc, wL, wR, gL, gR, t: 0, sweep: 0, gS: 1 };
-}
-const MFDG = '#5dff8a', MFDD = '#1c5a2c';
-function mfdFrame(c, title, opts) {
-  const g = c.g, w = c.w, h = c.h;
-  g.fillStyle = '#020604'; g.fillRect(0, 0, w, h);
-  g.font = 'bold 13px ui-monospace,Menlo,Consolas,monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = MFDG;
-  if (opts) opts.forEach((o, i) => { if (!o) return; const x = 26 + i * 51; g.fillStyle = o[1] ? '#020604' : MFDG; if (o[1]) { g.fillStyle = MFDG; g.fillRect(x - 20, 3, 40, 16); g.fillStyle = '#020604'; } g.fillText(o[0], x, 12); });
-  g.fillStyle = MFDG; g.font = 'bold 12px ui-monospace,Menlo,Consolas,monospace'; g.fillText(title, w / 2, h - 10);
-}
-function mfdGlare(c) { const g = c.g, gr = g.createLinearGradient(0, 0, c.w, c.h); gr.addColorStop(0, 'rgba(255,255,255,.07)'); gr.addColorStop(.45, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, c.w, c.h); c.t.needsUpdate = true; }
-function dial(g, x, y, r, frac, label, val, col) {
-  g.fillStyle = '#060707'; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); g.strokeStyle = '#555c60'; g.lineWidth = 2; g.stroke();
-  g.strokeStyle = '#c8ccc6'; g.lineWidth = 1.5;
-  for (let i = 0; i <= 10; i++) { const a = Math.PI * .75 + i / 10 * Math.PI * 1.5; g.beginPath(); g.moveTo(x + Math.cos(a) * r * .78, y + Math.sin(a) * r * .78); g.lineTo(x + Math.cos(a) * r * .92, y + Math.sin(a) * r * .92); g.stroke(); }
-  const a = Math.PI * .75 + clamp(frac, 0, 1) * Math.PI * 1.5;
-  g.strokeStyle = col || '#ffffff'; g.lineWidth = 3; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * r * .8, y + Math.sin(a) * r * .8); g.stroke();
-  g.fillStyle = '#c8ccc6'; g.font = 'bold 13px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(val, x, y + r * .45);
-  g.fillStyle = '#8f969a'; g.font = 'bold 11px Arial, sans-serif'; g.fillText(label, x, y - r * .38);
+  const pcd = screen(PD, 1024, 216, .62, .1308, 0, -.116, .0135);       // 파노라마 콕핏 디스플레이 (4개 포털)
+  const strip = screen(PD, 1024, 40, .62, .0242, 0, -.031, .0135);        // 경고등 + 비행 데이터 스트립
+  const isfd = screen(PD, 256, 208, .124, .1008, -.403, -.1, .0135);   // 디지털 예비계기
+  const data = screen(PD, 256, 208, .124, .1008, .403, -.1, .0135);    // 목표·항법 데이터
+  TSDMAP = buildTsdMap();
+  CP = { root, pcd, strip, isfd, data, t: 0 };
 }
 function updateCockpit(dt) {
   if (!CP) return;
@@ -2925,105 +2976,179 @@ function updateCockpit(dt) {
   // G에 따른 머리 움직임 + 진동
   const gl = player.gLoad || 1;
   CP.root.position.set(-(inp.roll || 0) * .004 + (shake > 0 ? rand(-1, 1) * shake * .003 : 0), (gl - 1) * .0035 + (shake > 0 ? rand(-1, 1) * shake * .003 : 0), 0);
-  CP.t -= dt; CP.sweep += dt * 2.2;
+  CP.t -= dt;
   if (CP.t > 0) return;
   CP.t = 1 / 15;
-  const a = player.ammo || MAXAMMO, fwd = _fwd(), hdgR = Math.atan2(fwd.x, -fwd.z), hdg = ((hdgR / DEG) + 360) % 360;
-  const blink = Math.sin(gameTime * 10) > 0;
-  const incoming = missiles.filter(m => m.owner !== 'player' && m.target === player);
-  const samLock = grounds.some(gr => gr.alive && gr.type === 'sam' && gr.lockT > .3);
-  const airLk = player.airTarget && player.airLockT > AIR_LOCK, gndLk = player.gndTarget && player.gndLockT > GND_LOCK;
-  // 레이더 (헤딩 업)
-  { const c = CP.rdr, g = c.g; mfdFrame(c, 'RDR  RWS  15KM', [['RWS', 1], ['TWS'], ['GM'], ['SCL'], ['DCLT']]);
-    const cx = 128, cy = 140, R = 100;
-    g.strokeStyle = MFDD; g.lineWidth = 1; g.beginPath(); g.arc(cx, cy, R, 0, 7); g.arc(cx, cy, R / 2, 0, 7); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke();
-    const sw = Math.sin(CP.sweep) * .9;
-    g.strokeStyle = 'rgba(93,255,138,.45)'; g.lineWidth = 2; g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + Math.sin(sw) * R, cy - Math.cos(sw) * R); g.stroke();
-    const ch = Math.cos(hdgR), sh = Math.sin(hdgR);
-    const dot = (p, col, sz, sq) => {
-      const dx = p.x - player.pos.x, dz = p.z - player.pos.z; let x = (dx * ch + dz * sh) / 15000 * R, y = -(dx * sh - dz * ch) / 15000 * R;
-      const l = Math.hypot(x, y); if (l > R) { x *= R / l; y *= R / l; }
-      g.fillStyle = col; if (sq) g.fillRect(cx + x - sz / 2, cy + y - sz / 2, sz, sz); else { g.beginPath(); g.arc(cx + x, cy + y, sz / 2, 0, 7); g.fill(); }
-    };
-    dot({ x: 0, z: RW_Z }, '#4aa8ff', 8, true);
-    for (const gt of grounds) if (gt.alive) dot(gt.pos, gt.type === 'aaa' || gt.type === 'sam' ? '#ffb040' : '#a89860', 5, true);
-    for (const e of enemies) if (e.alive) dot(e.pos, e === player.airTarget ? '#ffffff' : '#ff5a4a', 8);
-    for (const m of missiles) dot(m.pos, m.owner === 'player' ? '#ffffff' : '#ff3020', 4);
-    g.fillStyle = MFDG; g.beginPath(); g.moveTo(cx, cy - 7); g.lineTo(cx - 5, cy + 5); g.lineTo(cx + 5, cy + 5); g.closePath(); g.fill();
-    g.font = 'bold 11px ui-monospace,monospace'; g.textAlign = 'left'; g.fillStyle = MFDG; g.fillText(String(Math.round(hdg)).padStart(3, '0'), 8, 34);
-    g.textAlign = 'right'; g.fillText(enemies.filter(e => e.alive).length + ' TGT', 248, 34);
-    mfdGlare(c); }
-  // 무장 (SMS)
-  { const c = CP.sms, g = c.g; mfdFrame(c, 'SMS   MASTER ARM', [['A/A', !!airLk], ['A/G', !!gndLk], [''], ['JETT'], ['INV']]);
-    g.strokeStyle = MFDG; g.lineWidth = 2; g.beginPath();
-    [[128, 40], [138, 70], [200, 120], [200, 132], [140, 125], [146, 190], [170, 208], [86, 208], [110, 190], [116, 125], [56, 132], [56, 120], [118, 70]].forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]));
-    g.closePath(); g.stroke();
-    g.font = 'bold 12px ui-monospace,monospace'; g.textAlign = 'center';
-    const st = (x, y, t, n, hot) => { g.fillStyle = n > 0 ? (hot ? '#ffffff' : MFDG) : '#ff5040'; if (hot) { g.strokeStyle = '#ffffff'; g.strokeRect(x - 26, y - 10, 52, 20); } g.fillText(t + ' ' + n, x, y); };
-    st(40, 108, 'AAM', Math.ceil(a.aam / 2), airLk); st(216, 108, 'AAM', Math.floor(a.aam / 2), airLk);
-    st(62, 150, 'AGM', Math.ceil(a.agm / 2), gndLk); st(194, 150, 'AGM', Math.floor(a.agm / 2), gndLk);
-    st(128, 152, 'BOMB', a.bomb, false); st(128, 30 + 0, 'GUN', a.gun, false);
-    g.fillStyle = a.flare > 8 ? MFDG : '#ffb040'; g.fillText('FLR ' + a.flare, 128, 226);
-    g.fillStyle = airLk ? '#ffffff' : '#3e8a52'; g.fillText(airLk ? 'AAM LOCK' : 'AAM —', 64, 226 - 0);
-    g.fillStyle = gndLk ? '#ffffff' : '#3e8a52'; g.fillText(gndLk ? 'AGM LOCK' : 'AGM —', 192, 226);
-    mfdGlare(c); }
-  // RWR + 상태
-  { const c = CP.rwr, g = c.g; mfdFrame(c, 'RWR / ENG / DMG', [['RWR', 1], ['ENG'], [''], ['BIT'], ['FCS']]);
-    const cx = 128, cy = 102, R = 70;
-    g.strokeStyle = MFDD; g.lineWidth = 1; g.beginPath(); g.arc(cx, cy, R, 0, 7); g.arc(cx, cy, R * .45, 0, 7); g.stroke();
-    for (let i = 0; i < 12; i++) { const an = i / 12 * Math.PI * 2; g.beginPath(); g.moveTo(cx + Math.sin(an) * R, cy - Math.cos(an) * R); g.lineTo(cx + Math.sin(an) * (R - 6), cy - Math.cos(an) * (R - 6)); g.stroke(); }
-    g.font = 'bold 14px ui-monospace,monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    const sym = (p, t, col, ring, inner) => {
-      const b = Math.atan2(p.x - player.pos.x, -(p.z - player.pos.z)) - hdgR, r = inner ? R * .3 : R * .72;
-      const x = cx + Math.sin(b) * r, y = cy - Math.cos(b) * r;
-      g.fillStyle = col; g.fillText(t, x, y); if (ring) { g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 10, 0, 7); g.stroke(); }
-    };
-    for (const gt of grounds) { if (!gt.alive) continue; const d = gt.pos.distanceTo(player.pos);
-      if (gt.type === 'sam' && d < 12000) sym(gt.pos, 'S', gt.lockT > .3 ? '#ff4b3e' : '#ffb040', gt.lockT > .3 && blink, false);
-      else if (gt.type === 'aaa' && d < 5000) sym(gt.pos, 'A', '#ffb040', false, true); }
-    for (const e of enemies) if (e.alive && e.pos.distanceTo(player.pos) < 15000) sym(e.pos, '^', '#ff7060', false, false);
-    for (const m of incoming) if (blink) sym(m.pos, 'M', '#ff3020', true, true);
-    g.fillStyle = MFDG; g.beginPath(); g.moveTo(cx, cy - 6); g.lineTo(cx - 4, cy + 4); g.lineTo(cx + 4, cy + 4); g.closePath(); g.fill();
-    g.font = 'bold 12px ui-monospace,monospace'; g.textAlign = 'left';
-    const hp = Math.round(player.hp);
-    g.fillStyle = hp > 50 ? MFDG : hp > 25 ? '#ffcc40' : '#ff4b3e'; g.fillText('DMG ' + (100 - hp) + '%', 12, 192);
-    g.strokeStyle = MFDG; g.strokeRect(12, 200, 100, 8); g.fillRect(13, 201, 98 * hp / 100, 6);
-    g.fillStyle = MFDG; g.fillText('G ' + (player.gLoad || 1).toFixed(1), 150, 192);
-    g.fillText('THR ' + Math.round(player.throttle * 100) + (player.throttle > .95 ? ' AB' : ''), 150, 210);
-    mfdGlare(c); }
-  // UFCP 표시창
-  { const c = CP.ufc, g = c.g; g.fillStyle = '#061008'; g.fillRect(0, 0, c.w, c.h);
-    g.fillStyle = MFDG; g.font = 'bold 30px ui-monospace,Menlo,Consolas,monospace'; g.textBaseline = 'middle'; g.textAlign = 'left';
-    const lastW = airLk ? 'AAM' : gndLk ? 'AGM' : 'GUN';
-    g.fillText(`${lastW} ${lastW === 'GUN' ? a.gun : lastW === 'AAM' ? a.aam : a.agm}  HDG ${String(Math.round(hdg)).padStart(3, '0')}  ${player.onGround ? 'GND' : 'TACAN 72X'}`, 14, 34);
-    c.t.needsUpdate = true; }
-  // 경고등 패널
-  const lights = (c, items) => { const g = c.g; g.fillStyle = '#0b0c0d'; g.fillRect(0, 0, c.w, c.h); const n = items.length, cw = c.w / n;
-    items.forEach(([t, on, col], i) => { g.fillStyle = on ? col : '#1d1f20'; g.fillRect(i * cw + 3, 4, cw - 6, c.h - 8);
-      g.fillStyle = on ? '#100a00' : '#4c4f52'; g.font = 'bold 12px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      const parts2 = t.split(' '); parts2.forEach((p, k) => g.fillText(p, i * cw + cw / 2, c.h / 2 + (k - (parts2.length - 1) / 2) * 13)); });
-    c.t.needsUpdate = true; };
-  const stall = !player.onGround && player.speed < 58;
-  lights(CP.wL, [['MASTER CAUTION', (player.hp < 50 || stall) && blink, '#ffb020'], ['WARN', player.hp < 25 || ((player.agl ?? player.pos.y) < 250 && !player.onGround && player.vel.y < -25), '#ff3a2a'], ['STALL', stall, '#ffb020']]);
-  lights(CP.wR, [['MSL', incoming.length > 0 && blink, '#ff3a2a'], ['SAM', samLock, '#ffb020'], ['LOCK', !!(airLk || gndLk), '#40ff70'], ['SHOOT', !!airLk && blink, '#40ff70']]);
-  // 엔진 계기 / 예비 계기
-  { const c = CP.gL, g = c.g; g.fillStyle = '#25292d'; g.fillRect(0, 0, c.w, c.h); const t = player.throttle;
-    dial(g, 64, 62, 52, .55 + t * .45, 'RPM', Math.round(60 + t * 40) + '%');
-    dial(g, 192, 62, 52, .3 + t * .6, 'EGT', Math.round(420 + t * 380) + '°', t > .95 ? '#ffb040' : null);
-    dial(g, 320, 62, 52, t > .95 ? .9 : .15 + t * .3, 'NOZ', t > .95 ? 'AB' : Math.round(t * 100) + '');
-    c.t.needsUpdate = true; }
-  { const c = CP.gR, g = c.g; g.fillStyle = '#25292d'; g.fillRect(0, 0, c.w, c.h);
-    const right = _cv.set(1, 0, 0).applyQuaternion(player.quat), roll = Math.atan2(-right.y, new V3(0, 1, 0).applyQuaternion(player.quat).y), pitch = Math.asin(clamp(fwd.y, -1, 1));
-    g.save(); g.beginPath(); g.arc(64, 62, 50, 0, 7); g.clip(); g.translate(64, 62); g.rotate(-roll); const off = pitch / DEG * 1.2;
-    g.fillStyle = '#3d7fc4'; g.fillRect(-100, -100 + off, 200, 100); g.fillStyle = '#6a4b2a'; g.fillRect(-100, off, 200, 100);
-    g.strokeStyle = '#fff'; g.lineWidth = 2; g.beginPath(); g.moveTo(-60, off); g.lineTo(60, off); g.stroke(); g.restore();
-    g.strokeStyle = '#ffcc40'; g.lineWidth = 3; g.beginPath(); g.moveTo(34, 62); g.lineTo(54, 62); g.lineTo(64, 70); g.lineTo(74, 62); g.lineTo(94, 62); g.stroke();
-    g.strokeStyle = '#555c60'; g.lineWidth = 3; g.beginPath(); g.arc(64, 62, 52, 0, 7); g.stroke();
-    const alt = Math.max(0, player.pos.y - (player.onGround ? EYE : 0));
-    dial(g, 192, 62, 52, (alt % 1000) / 1000, 'ALT', Math.round(alt) + '');
-    dial(g, 320, 62, 52, clamp(player.speed * 3.6 / 1400, 0, 1), 'ASI', Math.round(player.speed * 3.6) + '');
-    c.t.needsUpdate = true; }
+  drawPCD(CP.pcd); drawStrip(CP.strip); drawISFD(CP.isfd); drawData(CP.data);
 }
+// ---------------- 첨단 조종석 디스플레이: 파노라마 디스플레이(TSD·SMS·ENG/FUEL·RWR), 경고 스트립, 디지털 예비계기, 데이터 패널 ----------------
+let TSDMAP = null;
+function buildTsdMap() { // 지형 음영도(물·도시·활주로·적 기지 포함)를 한 번 그려 둠
+  const N = 512, X0 = -23000, Z0 = -29000, SPAN = 46000, st = SPAN / N, c = document.createElement('canvas'); c.width = c.height = N;
+  const g = c.getContext('2d'), img = g.createImageData(N, N);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const x = X0 + (i + .5) * st, z = Z0 + (j + .5) * st, h = groundHeight(x, z), sh = clamp(1 - (groundHeight(x + st, z - st) - h) * .01, .5, 1.3);
+    let r, gg, b;
+    if (h < WATER_Y) { r = 22; gg = 66; b = 118; }
+    else if (h < 180) { r = 50; gg = 86; b = 48; } else if (h < 700) { r = 66; gg = 90; b = 52; } else if (h < 1500) { r = 100; gg = 90; b = 66; } else if (h < 2000) { r = 120; gg = 116; b = 108; } else { r = 205; gg = 210; b = 216; }
+    for (const C of CITIES) if (Math.hypot(x - C.x, z - C.z) < C.R * .8) { r = 92; gg = 92; b = 100; }
+    const k = (j * N + i) * 4; img.data[k] = Math.min(255, r * sh); img.data[k + 1] = Math.min(255, gg * sh); img.data[k + 2] = Math.min(255, b * sh); img.data[k + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  const px = x => (x - X0) / st, pz = z => (z - Z0) / st;
+  g.strokeStyle = '#e8eef2'; g.lineWidth = 2; g.beginPath(); g.moveTo(px(0), pz(RW_Z0)); g.lineTo(px(0), pz(RW_Z1)); g.stroke();
+  g.strokeStyle = '#ff5a4a'; g.lineWidth = 1.5; g.strokeRect(px(-1300), pz(BASE_Z - 1300), 2600 / st, 2600 / st);
+  return { c, X0, Z0, SPAN };
+}
+const PCG = '#5dff8a', PCC = '#5ce1ff', PCR = '#ff4b3e', PCA = '#ffb040', PCW = '#e8f0f4', PCD_H = 216;
+function pcdText(g, t, x, y, col, size, align) { g.fillStyle = col || PCG; g.font = `bold ${size || 12}px ui-monospace,Menlo,Consolas,monospace`; g.textAlign = align || 'left'; g.textBaseline = 'middle'; g.fillText(t, x, y); }
+function portalHead(g, x, w, title, tabs) {
+  g.fillStyle = '#0b1a14'; g.fillRect(x + 1, 1, w - 2, 18); pcdText(g, title, x + 6, 10, PCC, 12);
+  (tabs || []).forEach((t, i) => pcdText(g, t, x + w - 8 - i * 42, 10, i === 0 ? PCW : '#3f7a58', 11, 'right'));
+  g.strokeStyle = '#24463a'; g.lineWidth = 1; g.strokeRect(x + .5, .5, w - 1, PCD_H - 1);
+}
+function drawPCD(c) {
+  const g = c.g, pl = player, fwd = _fwd(), hdgR = Math.atan2(fwd.x, -fwd.z), hdg = ((hdgR / DEG) + 360) % 360, blink = Math.sin(gameTime * 10) > 0;
+  g.fillStyle = '#020604'; g.fillRect(0, 0, c.w, c.h);
+  // ---- TSD: 헤딩 업 전술 상황 지도 ----
+  { const X = 0, Wp = 404, cx = 202, cy = 148, R = 108, range = 16000, k = R / range, th = -hdgR, ct = Math.cos(th), sn = Math.sin(th);
+    const toS = (x, z) => { const dx = x - pl.pos.x, dz = z - pl.pos.z; return [cx + (ct * dx - sn * dz) * k, cy + (sn * dx + ct * dz) * k]; };
+    g.save(); g.beginPath(); g.rect(X + 1, 19, Wp - 2, PCD_H - 20); g.clip();
+    g.save(); g.translate(cx, cy); g.rotate(th); g.scale(k, k); g.translate(-pl.pos.x, -pl.pos.z);
+    if (TSDMAP) { g.globalAlpha = .85; g.drawImage(TSDMAP.c, TSDMAP.X0, TSDMAP.Z0, TSDMAP.SPAN, TSDMAP.SPAN); g.globalAlpha = 1; }
+    g.lineWidth = 1.6 / k;
+    for (const gt of grounds) { if (!gt.alive || (gt.type !== 'sam' && gt.type !== 'aaa')) continue;   // 위협 범위 링
+      g.strokeStyle = gt.type === 'sam' ? 'rgba(255,75,62,.8)' : 'rgba(255,176,64,.65)'; g.setLineDash(gt.type === 'sam' ? [] : [8 / k, 6 / k]);
+      g.beginPath(); g.arc(gt.pos.x, gt.pos.z, gt.type === 'sam' ? 10000 : 3600, 0, 7); g.stroke(); }
+    g.setLineDash([]); g.restore();
+    g.strokeStyle = 'rgba(92,225,255,.4)'; g.lineWidth = 1; for (const r of [R / 2, R]) { g.beginPath(); g.arc(cx, cy, r, 0, 7); g.stroke(); }
+    pcdText(g, '8', cx + R / 2 + 3, cy - 7, 'rgba(92,225,255,.75)', 10); pcdText(g, '16', cx + R + 3, cy - 7, 'rgba(92,225,255,.75)', 10);
+    for (let d = 0; d < 360; d += 30) { const a = (d - hdg) * DEG - Math.PI / 2; pcdText(g, d === 0 ? 'N' : d === 90 ? 'E' : d === 180 ? 'S' : d === 270 ? 'W' : String(d / 10), cx + Math.cos(a) * (R - 9), cy + Math.sin(a) * (R - 9), 'rgba(92,225,255,.8)', 10, 'center'); }
+    const [hx, hz] = toS(0, RW_Z); g.strokeStyle = PCC; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(cx, cy); g.lineTo(hx, hz); g.stroke(); g.setLineDash([]);
+    g.fillStyle = PCC; g.beginPath(); g.arc(hx, hz, 5, 0, 7); g.fill(); pcdText(g, 'HOME', hx + 8, hz, PCC, 10);
+    const [sx, sz] = toS(0, BASE_Z); g.strokeStyle = PCG; g.lineWidth = 1.5; g.beginPath(); g.moveTo(sx, sz - 7); g.lineTo(sx + 6, sz + 4); g.lineTo(sx - 6, sz + 4); g.closePath(); g.stroke(); pcdText(g, 'TGT', sx + 9, sz, PCG, 10);
+    for (const gt of grounds) { if (!gt.alive) continue; const [x, y] = toS(gt.pos.x, gt.pos.z); g.fillStyle = gt.type === 'sam' ? PCR : gt.type === 'aaa' ? PCA : '#c8b880'; g.fillRect(x - 2.5, y - 2.5, 5, 5); if (gt.type === 'sam') pcdText(g, 'S', x + 5, y - 6, PCR, 10); }
+    for (const m of missiles) { const [x, y] = toS(m.pos.x, m.pos.z); g.fillStyle = m.owner === 'player' ? PCW : PCR; g.beginPath(); g.arc(x, y, 2.5, 0, 7); g.fill(); }
+    for (const e of enemies) { if (!e.alive) continue; const [x, y] = toS(e.pos.x, e.pos.z), sel = e === pl.airTarget;
+      g.strokeStyle = sel ? PCW : PCR; g.lineWidth = sel ? 2 : 1.5; g.beginPath(); g.moveTo(x, y - 6); g.lineTo(x + 6, y); g.lineTo(x, y + 6); g.lineTo(x - 6, y); g.closePath(); g.stroke();
+      const a = Math.atan2(e.dir.x, -e.dir.z) + th; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.sin(a) * 13, y - Math.cos(a) * 13); g.stroke();
+      pcdText(g, String(Math.round(e.pos.y / 100)).padStart(2, '0') + ' ' + e.sk.label, x + 8, y + 9, sel ? PCW : PCR, 10); }
+    g.fillStyle = PCW; g.beginPath(); g.moveTo(cx, cy - 8); g.lineTo(cx + 6, cy + 6); g.lineTo(cx, cy + 3); g.lineTo(cx - 6, cy + 6); g.closePath(); g.fill();
+    g.restore();
+    portalHead(g, X, Wp, 'TSD 16  ' + String(Math.round(hdg)).padStart(3, '0') + '°', ['MAP', 'THRT', 'DCLT']);
+  }
+  // ---- SMS: 무장 관리 ----
+  { const X = 404, Wp = 206, a = pl.ammo || MAXAMMO, cx = X + 103, oy = 92;
+    const airLk = pl.airTarget && pl.airLockT > AIR_LOCK, gndLk = pl.gndTarget && pl.gndLockT > GND_LOCK;
+    g.strokeStyle = '#4aa870'; g.lineWidth = 1.5; g.beginPath();
+    [[0, -58], [6, -40], [46, -6], [46, 2], [9, -1], [11, 34], [26, 46], [-26, 46], [-11, 34], [-9, -1], [-46, 2], [-46, -6], [-6, -40]].forEach((p, i) => i ? g.lineTo(cx + p[0], oy + p[1]) : g.moveTo(cx + p[0], oy + p[1]));
+    g.closePath(); g.stroke();
+    const st = (x, y, t, n, hot) => { g.fillStyle = hot ? '#0e3a22' : '#07140e'; g.fillRect(x - 26, y - 9, 52, 18); g.strokeStyle = hot ? PCW : n > 0 ? '#3f9a63' : PCR; g.lineWidth = 1; g.strokeRect(x - 26, y - 9, 52, 18); pcdText(g, t + n, x, y, n > 0 ? (hot ? PCW : PCG) : PCR, 11, 'center'); };
+    st(cx - 72, oy - 4, 'AAM ', Math.ceil(a.aam / 2), airLk); st(cx + 72, oy - 4, 'AAM ', Math.floor(a.aam / 2), airLk);
+    st(cx - 44, oy + 22, 'AGM ', Math.ceil(a.agm / 2), gndLk); st(cx + 44, oy + 22, 'AGM ', Math.floor(a.agm / 2), gndLk);
+    st(cx, oy + 30, 'BMB ', a.bomb, false);
+    const bar = (y, label, v, max, col) => { pcdText(g, label, X + 8, y, PCC, 11); g.strokeStyle = '#2b5a40'; g.strokeRect(X + 44, y - 5, 116, 10); g.fillStyle = col; g.fillRect(X + 45, y - 4, 114 * v / max, 8); pcdText(g, String(v), X + Wp - 6, y, PCW, 11, 'right'); };
+    bar(160, 'GUN', a.gun, MAXAMMO.gun, PCG); bar(178, 'FLR', a.flare, MAXAMMO.flare, a.flare > 8 ? PCG : PCA);
+    pcdText(g, airLk ? 'AAM LOCK' : gndLk ? 'AGM LOCK' : 'SRCH', cx, 200, airLk || gndLk ? PCW : '#3f7a58', 12, 'center');
+    pcdText(g, pl.onGround ? 'MASTER ARM  SAFE' : 'MASTER ARM  ARM', cx, 29, pl.onGround ? PCA : PCG, 11, 'center');
+    portalHead(g, X, Wp, 'SMS', ['A/A', 'A/G']);
+  }
+  // ---- ENG / FUEL ----
+  { const X = 610, Wp = 206, n2 = (pl.n2 || 0) * 100, ab = pl.fuel > 0 && pl.throttle > .95, egt = pl.fuel > 0 ? 360 + (pl.n2 || 0) * 440 + (ab ? 110 : 0) : 120;
+    const vbar = (x, label, v, max, val, col) => { g.strokeStyle = '#2b5a40'; g.lineWidth = 1; g.strokeRect(x, 38, 18, 92); const hh = 90 * clamp(v / max, 0, 1); g.fillStyle = col; g.fillRect(x + 1, 129 - hh, 16, hh); pcdText(g, label, x + 9, 140, PCC, 10, 'center'); pcdText(g, val, x + 9, 29, PCW, 10, 'center'); };
+    vbar(X + 10, 'N2', n2, 105, String(Math.round(n2)), PCG); vbar(X + 36, 'EGT', egt, 1000, String(Math.round(egt)), egt > 850 ? PCA : PCG);
+    vbar(X + 62, 'NOZ', ab ? 95 : 15 + pl.throttle * 45, 100, ab ? 'AB' : String(Math.round(pl.throttle * 100)), ab ? PCA : PCG);
+    const f = pl.fuel, F = f / FUEL_MAX, low = f < BINGO_FUEL, fc = low ? (blink ? PCR : PCA) : PCG;
+    pcdText(g, 'FUEL', X + 96, 30, PCC, 11); pcdText(g, String(Math.round(f)), X + Wp - 8, 30, fc, 15, 'right');
+    const tanks = [['L', clamp((F - .4) / .6, 0, 1)], ['F', clamp(F / .4, 0, 1)], ['R', clamp((F - .4) / .6, 0, 1)]];
+    tanks.forEach(([t, v], i) => { const x = X + 100 + i * 34; g.strokeStyle = '#2b5a40'; g.strokeRect(x, 44, 26, 64); g.fillStyle = fc; g.fillRect(x + 1, 107 - 62 * v, 24, 62 * v); pcdText(g, t, x + 13, 117, PCC, 10, 'center'); });
+    pcdText(g, 'FF ' + Math.round((pl.fuelFlow || 0) * 60) + ' KG/M', X + 96, 134, PCW, 11);
+    const est = pl.fuelFlow > 0 ? f / pl.fuelFlow : 0; pcdText(g, low ? (f <= 0 ? 'FLAMEOUT' : 'BINGO') : 'END ' + Math.floor(est / 60) + 'M', X + Wp - 8, 150, low ? fc : PCG, 11, 'right');
+    const hyd = pl.hp < 40 ? 'HYD A 3000 B FAIL' : 'HYD A 3000 B 3000';
+    pcdText(g, hyd, X + 10, 166, pl.hp < 40 ? PCA : PCG, 11); pcdText(g, pl.fuel > 0 ? 'GEN 1 ON  GEN 2 ON' : 'GEN OFF  BATT', X + 10, 182, pl.fuel > 0 ? PCG : PCA, 11);
+    pcdText(g, ab ? 'THRUST  MAX AB' : 'THRUST  ' + (pl.throttle > .9 ? 'MIL' : Math.round(pl.throttle * 100) + '%'), X + 10, 200, ab ? PCA : PCW, 12);
+    portalHead(g, X, Wp, 'ENG / FUEL', ['ENG', 'FUEL']);
+  }
+  // ---- RWR / 위협 목록 ----
+  { const X = 816, Wp = 208, cx = X + 104, cy = 82, R = 56;
+    g.strokeStyle = '#1f5a3a'; g.lineWidth = 1; g.beginPath(); g.arc(cx, cy, R, 0, 7); g.moveTo(cx + R * .45, cy); g.arc(cx, cy, R * .45, 0, 7); g.stroke();
+    for (let i = 0; i < 12; i++) { const an = i / 12 * 6.283; g.beginPath(); g.moveTo(cx + Math.sin(an) * R, cy - Math.cos(an) * R); g.lineTo(cx + Math.sin(an) * (R - 6), cy - Math.cos(an) * (R - 6)); g.stroke(); }
+    const list = [];
+    const sym = (p, t, col, ring, inner) => { const b = Math.atan2(p.x - pl.pos.x, -(p.z - pl.pos.z)) - hdgR, r = inner ? R * .28 : R * .72, x = cx + Math.sin(b) * r, y = cy - Math.cos(b) * r;
+      pcdText(g, t, x, y, col, 14, 'center'); if (ring) { g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 10, 0, 7); g.stroke(); g.lineWidth = 1; } };
+    for (const gt of grounds) { if (!gt.alive) continue; const d = gt.pos.distanceTo(pl.pos);
+      if (gt.type === 'sam' && d < 12000) { const lk = gt.lockT > .3; sym(gt.pos, 'S', lk ? PCR : PCA, lk && blink, false); list.push([lk ? 0 : 2, (lk ? 'S SAM TRK  ' : 'S SAM SRCH ') + (d / 1000).toFixed(1), lk ? PCR : PCA]); }
+      else if (gt.type === 'aaa' && d < 5000) { sym(gt.pos, 'A', PCA, false, true); list.push([3, 'A AAA      ' + (d / 1000).toFixed(1), PCA]); } }
+    for (const e of enemies) if (e.alive) { const d = e.pos.distanceTo(pl.pos); if (d < 15000) { sym(e.pos, '^', '#ff7060', false, false); list.push([1, '^ FTR ' + e.sk.label + ' ' + (d / 1000).toFixed(1), '#ff7060']); } }
+    for (const m of missiles) if (m.owner !== 'player' && m.target === pl) { if (blink) sym(m.pos, 'M', PCR, true, true); list.push([-1, 'M MISSILE  ' + (m.pos.distanceTo(pl.pos) / 1000).toFixed(1), PCR]); }
+    g.fillStyle = PCG; g.beginPath(); g.moveTo(cx, cy - 6); g.lineTo(cx - 4, cy + 4); g.lineTo(cx + 4, cy + 4); g.closePath(); g.fill();
+    if (!list.length) pcdText(g, 'NO THREAT', X + 10, 156, '#3f7a58', 11);
+    list.sort((p, q) => p[0] - q[0]).slice(0, 4).forEach((l, i) => pcdText(g, l[1], X + 10, 156 + i * 15, l[2], 11));
+    portalHead(g, X, Wp, 'RWR / THREAT', ['AUTO']);
+  }
+  const gr = g.createLinearGradient(0, 0, c.w * .5, c.h * 1.4); gr.addColorStop(0, 'rgba(255,255,255,.07)'); gr.addColorStop(.5, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, c.w, c.h);
+  c.t.needsUpdate = true;
+}
+function drawStrip(c) { // 상단 경고등 스트립 + 임무시간·마하·G·연료
+  const g = c.g, pl = player, blink = Math.sin(gameTime * 10) > 0;
+  g.fillStyle = '#050807'; g.fillRect(0, 0, c.w, c.h);
+  const inc = missiles.some(m => m.owner !== 'player' && m.target === pl), sam = grounds.some(gr => gr.alive && gr.type === 'sam' && gr.lockT > .3);
+  const stall = !pl.onGround && pl.speed < 58, airLk = pl.airTarget && pl.airLockT > AIR_LOCK, gndLk = pl.gndTarget && pl.gndLockT > GND_LOCK, low = pl.fuel < BINGO_FUEL;
+  const items = [['CAUTION', (pl.hp < 50 || stall || low) && blink, '#ffb020'], ['WARNING', pl.hp < 25 || pl.fuel <= 0 || ((pl.agl ?? 1e4) < 250 && !pl.onGround && pl.vel.y < -25), '#ff3a2a'],
+    ['MSL', inc && blink, '#ff3a2a'], ['SAM', sam, '#ffb020'], ['STALL', stall, '#ffb020'], ['FUEL', low, '#ffb020'], ['LOCK', !!(airLk || gndLk), '#40ff70'], ['SHOOT', !!airLk && blink, '#40ff70']];
+  items.forEach(([t, on, col], i) => { const x = 4 + i * 72; g.fillStyle = on ? col : '#15181a'; g.fillRect(x, 4, 68, c.h - 8); g.fillStyle = on ? '#100a00' : '#464b4d'; g.font = 'bold 13px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(t, x + 34, c.h / 2 + 1); });
+  const mt = Math.floor(gameTime), mach = pl.speed / (340 - Math.min(pl.pos.y, 11000) * .004);
+  pcdText(g, `${String(Math.floor(mt / 60)).padStart(2, '0')}:${String(mt % 60).padStart(2, '0')}  M${mach.toFixed(2)}  ${(pl.gLoad || 1).toFixed(1)}G  ${Math.round(pl.fuel)}`, c.w - 8, c.h / 2 + 1, PCG, 18, 'right');
+  c.t.needsUpdate = true;
+}
+function drawISFD(c) { // 디지털 통합 예비계기 (자세·속도·고도·방위)
+  const g = c.g, pl = player, fwd = _fwd(), w = c.w, h = c.h;
+  const right = _cv.set(1, 0, 0).applyQuaternion(pl.quat), upY = _cv2.set(0, 1, 0).applyQuaternion(pl.quat).y, roll = Math.atan2(-right.y, upY), pitch = Math.asin(clamp(fwd.y, -1, 1));
+  g.save(); g.beginPath(); g.rect(0, 0, w, h); g.clip(); g.translate(w / 2, h / 2 - 8); g.rotate(-roll);
+  const ppd = 3.2, off = pitch / DEG * ppd;
+  g.fillStyle = '#2b6fbf'; g.fillRect(-300, -400 + off, 600, 400); g.fillStyle = '#7a5530'; g.fillRect(-300, off, 600, 400);
+  g.strokeStyle = '#fff'; g.lineWidth = 2; g.beginPath(); g.moveTo(-200, off); g.lineTo(200, off); g.stroke(); g.lineWidth = 1.5;
+  for (let a = -40; a <= 40; a += 10) { if (!a) continue; const y = off - a * ppd; g.beginPath(); g.moveTo(-20, y); g.lineTo(20, y); g.stroke(); pcdText(g, String(Math.abs(a)), 25, y, '#fff', 11); }
+  g.restore();
+  g.strokeStyle = '#ffd040'; g.lineWidth = 4; g.beginPath(); g.moveTo(w / 2 - 44, h / 2 - 8); g.lineTo(w / 2 - 14, h / 2 - 8); g.lineTo(w / 2 - 14, h / 2); g.moveTo(w / 2 + 44, h / 2 - 8); g.lineTo(w / 2 + 14, h / 2 - 8); g.lineTo(w / 2 + 14, h / 2); g.stroke();
+  g.fillStyle = '#ffd040'; g.fillRect(w / 2 - 3, h / 2 - 11, 6, 6);
+  g.fillStyle = 'rgba(0,0,0,.72)'; g.fillRect(0, 0, 58, h - 24); g.fillRect(w - 64, 0, 64, h - 24); g.fillRect(0, h - 24, w, 24);
+  pcdText(g, String(Math.round(pl.speed * 1.944)), 29, h / 2 - 8, PCW, 20, 'center'); pcdText(g, 'KT', 29, h / 2 + 12, PCC, 11, 'center');
+  const altFt = Math.max(0, (pl.pos.y - (pl.onGround ? EYE : 0)) * 3.281);
+  pcdText(g, String(Math.round(altFt / 10) * 10), w - 32, h / 2 - 8, PCW, altFt >= 10000 ? 15 : 18, 'center'); pcdText(g, 'FT', w - 32, h / 2 + 12, PCC, 11, 'center');
+  pcdText(g, String(Math.round(((Math.atan2(fwd.x, -fwd.z) / DEG) + 360) % 360)).padStart(3, '0') + '°', w / 2, h - 12, PCW, 15, 'center');
+  pcdText(g, 'ISFD', 4, 10, PCC, 10); pcdText(g, 'STBY', w - 4, 10, PCC, 10, 'right');
+  c.t.needsUpdate = true;
+}
+function drawData(c) { // 목표·항법·기체 상태 데이터
+  const g = c.g, pl = player, w = c.w, h = c.h;
+  g.fillStyle = '#020604'; g.fillRect(0, 0, w, h);
+  const t = pl.airTarget, brg = (x, z) => String(Math.round(((Math.atan2(x - pl.pos.x, -(z - pl.pos.z)) / DEG) + 360) % 360)).padStart(3, '0');
+  if (t && t.alive) {
+    const z = aamDLZ(t), lk = pl.airLockT > AIR_LOCK;
+    pcdText(g, 'TGT ' + t.sk.label, 8, 14, PCR, 15); pcdText(g, lk ? (z.inZone ? 'SHOOT' : 'LOCK') : 'TRK', w - 8, 14, lk ? PCW : PCA, 13, 'right');
+    pcdText(g, 'RNG ' + (z.d / 1000).toFixed(1) + ' KM', 8, 38, PCW, 15); pcdText(g, 'VC  ' + Math.round(z.vc * 3.6), 8, 58, PCW, 15);
+    pcdText(g, 'ALT ' + Math.round(t.pos.y) + ' M', 8, 78, PCW, 15); pcdText(g, 'ASP ' + z.asp, 8, 98, PCW, 15);
+    pcdText(g, 'RMAX ' + (z.rmax / 1000).toFixed(1), 8, 118, z.inZone ? PCG : '#3f7a58', 14);
+  } else {
+    pcdText(g, 'NAV  STPT', 8, 14, PCC, 15);
+    pcdText(g, 'HOME ' + brg(0, RW_Z) + '°', 8, 38, PCC, 15); pcdText(g, '     ' + (Math.hypot(pl.pos.x, pl.pos.z - RW_Z) / 1000).toFixed(1) + ' KM', 8, 58, PCC, 15);
+    pcdText(g, 'TGT  ' + brg(0, BASE_Z) + '°', 8, 82, PCG, 15); pcdText(g, '     ' + (Math.hypot(pl.pos.x, pl.pos.z - BASE_Z) / 1000).toFixed(1) + ' KM', 8, 102, PCG, 15);
+  }
+  pcdText(g, 'RALT ' + (pl.onGround ? 0 : Math.round(Math.max(0, pl.agl ?? 0))) + ' M', 8, 142, (pl.agl ?? 1e4) < 300 && !pl.onGround ? PCA : PCG, 14);
+  pcdText(g, 'AOA  ' + (pl.aoa || 0).toFixed(1) + '°', 8, 160, (pl.aoa || 0) > 20 ? PCA : PCG, 14);
+  const hp = Math.round(pl.hp), hc = hp > 50 ? PCG : hp > 25 ? PCA : PCR;
+  pcdText(g, 'DMG ' + (100 - hp) + '%', 8, 182, hc, 14); g.strokeStyle = '#2b5a40'; g.lineWidth = 1; g.strokeRect(110, 176, w - 120, 12); g.fillStyle = hc; g.fillRect(111, 177, (w - 122) * hp / 100, 10);
+  c.t.needsUpdate = true;
+}
+function aamDLZ(e) { // 공대공 미사일 발사 가능 구역 (상대 접근 속도·방위각 반영)
+  _dz1.copy(e.pos).sub(player.pos); const d = _dz1.length(); _dz1.divideScalar(d || 1);
+  const vc = -_dz2.copy(e.vel).sub(player.vel).dot(_dz1), rmax = clamp(3500 + vc * 10, 1500, 8000);
+  const tail = _dz2.copy(e.dir).negate(), losT = _dz1.negate(), aa = Math.round(Math.acos(clamp(tail.dot(losT), -1, 1)) / DEG / 10) * 10;
+  const side = _dz2.crossVectors(e.dir, losT).y > 0 ? 'L' : 'R';
+  return { d, vc, rmax, rne: rmax * .5, rmin: 400, inZone: d > 400 && d < rmax, asp: aa + (aa > 0 && aa < 180 ? side : '') };
+}
+const _dz1 = new V3(), _dz2 = new V3(), _cv2 = new V3();
 
 // ---------------- 아군 공군기지 ----------------
 // 배치: 활주로 x=0 (남쪽 시단 z=RW_Z0 → 북쪽 RW_Z1), 평행 유도로 x=150, 계류장·시설은 동쪽
