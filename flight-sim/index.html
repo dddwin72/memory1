@@ -77,7 +77,9 @@
       <b>B</b><span>폭탄 투하 (HUD 원형 조준점이 착탄 지점)</span>
       <b>X</b><span>플레어 발사</span>
       <b>V</b><span>플레어 발사 + 자동 회피 기동</span>
-      <b>P / Esc</b><span>일시정지</span>
+      <b>마우스</b><span>화면 클릭 → 마우스 조종: 조준원 쪽으로 기체가 선회</span>
+      <b>마우스 버튼</b><span>왼쪽 기관포 · 오른쪽 공대공 · 가운데 공대지 · 휠 추력</span>
+      <b>P / Esc</b><span>일시정지 (Esc는 마우스 잠금 해제)</span>
       <b>M</b><span>소리 켜기 / 끄기</span>
     </div>
     <p class="touchOnly" style="color:var(--ink)">왼쪽 스틱: 위=상승, 아래=하강, 좌우=선회 · 추력 +/− 버튼 · 오른쪽: 기관포(누르고 있기), 공대공·공대지 미사일, 폭탄, 플레어, 좌/우 회피, 플레어+회피</p>
@@ -1851,12 +1853,16 @@ function getInput(dt) {
   const k = keys;
   let tp = (k.ArrowUp ? 1 : 0) - (k.ArrowDown ? 1 : 0) - stick.y;
   let tr = (k.ArrowRight ? 1 : 0) - (k.ArrowLeft ? 1 : 0) + stick.x;
-  const ty = (k.KeyD ? 1 : 0) - (k.KeyA ? 1 : 0);
+  let ty = (k.KeyD ? 1 : 0) - (k.KeyA ? 1 : 0);
+  if (mouse.active && player.alive) {
+    if (k.ArrowUp || k.ArrowDown || k.ArrowLeft || k.ArrowRight) mouse.aim.copy(_fwd());   // 키보드 조종이 우선
+    else { mouseFlight(_mout, dt); tp = _mout.pitch; tr = _mout.roll; ty += _mout.yaw; }
+  }
   tp = clamp(tp, -1, 1); tr = clamp(tr, -1, 1);
   const s = Math.min(1, dt * 7);
   inp.pitch += (tp - inp.pitch) * s; inp.roll += (tr - inp.roll) * s; inp.yaw += (ty - inp.yaw) * s;
   inp.thr = clamp((k.KeyW || k.ShiftLeft ? 1 : 0) - (k.KeyS || k.ControlLeft ? 1 : 0) + touchHold.thrUp - touchHold.thrDown, -1, 1);
-  inp.gun = !!k.Space || touchHold.gun;
+  inp.gun = !!k.Space || touchHold.gun || mouse.btnL;
 }
 function updatePlayer(dt) {
   getInput(dt);
@@ -2132,6 +2138,55 @@ addEventListener('keydown', e => {
   action({ KeyF: 'aam', KeyG: 'agm', KeyB: 'bomb', KeyX: 'flare', KeyQ: 'breakL', KeyE: 'breakR', KeyV: 'flareBreak' }[e.code]);
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
+// ---------------- 마우스 조종: 화면 클릭 → 포인터 잠금, 마우스로 조준원을 움직이면 기체가 그 방향으로 자동 선회 ----------------
+const mouse = { active: false, locked: false, aim: new V3(0, 0, -1), btnL: false, cx: 0, cy: 0, plx: 0, ply: 0, lockT: 0 };
+const _ml = new V3(), _mq = new Q(), _ma = new V3();
+function lockMouse() { if (isTouch || !glCanvas.requestPointerLock) return; try { const r = glCanvas.requestPointerLock(); if (r && r.catch) r.catch(() => { }); } catch (err) { } }
+addEventListener('mousedown', e => {
+  if (isTouch || state !== 'play' || (e.target !== glCanvas && e.target !== document.body)) return;
+  if (!mouse.active) { mouse.active = true; mouse.aim.copy(_fwd()); mouse.cx = e.clientX; mouse.cy = e.clientY; glCanvas.style.cursor = 'crosshair'; showMsg('마우스 조종 시작: 기체가 흰 조준원을 따라갑니다', 4.5, '#9fd8ff'); showMsg('좌클릭 기관포 · 우클릭 미사일 · 휠 추력 · Esc 해제', 4.5, '#9fd8ff'); }
+  if (!mouse.locked) lockMouse();
+  if (e.button === 0) mouse.btnL = true;
+  else if (e.button === 2) action('aam');
+  else if (e.button === 1) { e.preventDefault(); action('agm'); }
+});
+addEventListener('mouseup', e => { if (e.button === 0) mouse.btnL = false; });
+addEventListener('contextmenu', e => { if (state === 'play' || mouse.active) e.preventDefault(); });
+addEventListener('mousemove', e => {
+  if (!mouse.active || state !== 'play') return;
+  if (mouse.locked) {
+    if (performance.now() - mouse.lockT < 120 || Math.abs(e.movementX) > 250 || Math.abs(e.movementY) > 250) return;   // 잠금 직후 튀는 값 무시
+    const sens = .0021;
+    mouse.aim.applyAxisAngle(UP, -e.movementX * sens);
+    _ma.crossVectors(mouse.aim, UP); if (_ma.lengthSq() > 1e-6) { _ma.normalize(); const el = Math.asin(clamp(mouse.aim.y, -1, 1)); const d = clamp(-e.movementY * sens, -1.45 - el, 1.45 - el); mouse.aim.applyAxisAngle(_ma, d); }
+    mouse.aim.normalize();
+  } else { mouse.cx = e.clientX; mouse.cy = e.clientY; }
+});
+addEventListener('wheel', e => { if (!mouse.active || state !== 'play') return; e.preventDefault(); player.throttle = clamp(player.throttle - Math.sign(e.deltaY) * .08, 0, 1); }, { passive: false });
+document.addEventListener('pointerlockchange', () => {
+  mouse.locked = document.pointerLockElement === glCanvas; mouse.lockT = performance.now();
+  if (!mouse.locked) mouse.btnL = false; else mouse.aim.copy(_fwd());
+  if (!mouse.locked && mouse.active && state === 'play') togglePause();   // Esc로 잠금 해제 → 일시정지
+});
+function mouseFlight(out, dt) { // 조준 방향으로 향하도록 피치·롤·요 입력을 계산 (클수록 강하게 롤, 가까우면 날개 수평)
+  const fwd = _fwd();
+  if (mouse.aim.angleTo(fwd) > 1.7) turnToward(mouse.aim, fwd, mouse.aim.angleTo(fwd) - 1.7);
+  if (mouse.locked) {
+    _mq.copy(player.quat).invert(); _ml.copy(mouse.aim).applyQuaternion(_mq);
+    const off = Math.acos(clamp(-_ml.z, -1, 1));
+    _ma.set(1, 0, 0).applyQuaternion(player.quat);
+    const dlx = (_ml.x - mouse.plx) / Math.max(dt, 1e-3), dly = (_ml.y - mouse.ply) / Math.max(dt, 1e-3); mouse.plx = _ml.x; mouse.ply = _ml.y;   // 오차 변화율로 감쇠
+    const level = clamp(_ma.y * 2.5, -1, 1), aggr = clamp(_ml.x * 3 + dlx * 1.1, -1, 1), infl = clamp((off - 2 * DEG) / (24 * DEG), 0, 1);
+    out.roll = level + (aggr - level) * infl;
+    out.pitch = clamp(_ml.y * 4 + dly * .5 + (_ml.z > 0 ? .9 : 0), -1, 1);
+    out.yaw = clamp(_ml.x * 4, -1, 1) * .6;
+  } else {
+    const R = Math.min(W, H) * .32; let dx = (mouse.cx - W / 2) / R, dy = (mouse.cy - H / 2) / R;
+    if (Math.hypot(dx, dy) < .06) dx = dy = 0;
+    out.roll = clamp(dx, -1, 1); out.pitch = clamp(-dy, -1, 1); out.yaw = 0;
+  }
+}
+const _mout = { pitch: 0, roll: 0, yaw: 0 };
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 function action(a) {
   if (!a || state !== 'play') return;
@@ -2178,6 +2233,7 @@ function clearWorld() {
 }
 function startGame() {
   initAudio(); if (AC && AC.state === 'suspended') AC.resume();
+  mouse.aim.set(0, 0, -1); mouse.btnL = false; if (mouse.active) lockMouse();
   clearWorld(); setupGround(); resetPlayer();
   score = 0; wave = 0; waveTimer = 0; kills = 0; msgs = []; missionDone = false; gameTime = 0; takeoffHint2 = false; hurtFlash = 0;
   state = 'play';
@@ -2187,10 +2243,13 @@ function startGame() {
   showMsg('활주로 정렬 완료. ' + (isTouch ? '추력 + 버튼' : 'W 키') + '로 추력 최대!', 5, '#5dff8a');
 }
 function togglePause() {
+  if (state === 'play' && document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) { } }
+  else if (state === 'paused' && mouse.active) lockMouse();
   if (state === 'play') { state = 'paused'; pauseEl.classList.remove('hidden'); if (AC) AC.suspend(); }
   else if (state === 'paused') { state = 'play'; pauseEl.classList.add('hidden'); if (AC) AC.resume(); }
 }
 function endScreen(title, text, win) {
+  if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) { } }
   state = win ? 'win' : 'dead';
   document.getElementById('endTitle').textContent = title;
   document.getElementById('endText').textContent = text;
@@ -2384,6 +2443,18 @@ function drawHUD(dt) {
   if (player.breakT > 0) txt('BREAK', cx, cy - S * .2, 16, '#ffcc40', 'center');
 
   g.restore();   // HUD 표시 영역 클리핑 끝
+  if (mouse.active && mouse.locked && player.alive) { // 마우스 조준원 (기체가 따라가는 방향)
+    _sv1.copy(camera.position).addScaledVector(mouse.aim, 3000); proj(_sv1, P);
+    g.strokeStyle = 'rgba(235,245,255,.9)'; g.lineWidth = 2;
+    if (P.on && P.x > 0 && P.x < W && P.y > 0 && P.y < H) {
+      g.beginPath(); g.arc(P.x, P.y, 11, 0, 7); g.stroke();
+      g.beginPath(); g.moveTo(P.x - 17, P.y); g.lineTo(P.x - 7, P.y); g.moveTo(P.x + 7, P.y); g.lineTo(P.x + 17, P.y); g.moveTo(P.x, P.y - 17); g.lineTo(P.x, P.y - 7); g.stroke();
+    } else {
+      _lv.copy(mouse.aim).applyQuaternion(_mq.copy(camera.quaternion).invert()); const a = Math.atan2(-_lv.y, _lv.x), r = S * .3;
+      g.save(); g.translate(cx + Math.cos(a) * r, cy + Math.sin(a) * r); g.rotate(a); g.beginPath(); g.moveTo(14, 0); g.lineTo(-4, -9); g.lineTo(-4, 9); g.closePath(); g.stroke(); g.restore();
+    }
+    g.lineWidth = 1.5;
+  }
   // 상단 좌측 정보
   const lx = Math.round(W * .1) + 12, ly = 22;
   const liveG = grounds.filter(x => x.alive).length, liveF = enemies.filter(x => x.alive).length;
