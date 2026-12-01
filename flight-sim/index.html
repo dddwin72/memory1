@@ -230,7 +230,8 @@ Object.assign(sun.shadow.camera, { left: -420, right: 420, top: 420, bottom: -42
 sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.4;
 
 // ---------------- 지형 (절차적 높이맵: 언덕·산맥·강·호수, 기지 주변은 평탄) ----------------
-const TREES = [];
+const TREES = [], BOATS = [];
+let WATER_U = null;
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 function hash2(ix, iz) { let h = Math.imul(ix, 374761393) + Math.imul(iz, 668265263) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967295; }
 function vnoise(x, z) {
@@ -338,7 +339,7 @@ function buildTerrainMesh(G, skip) {
     col[k * 3] = clamp(1 - rk - sn, 0, 1); col[k * 3 + 1] = rk; col[k * 3 + 2] = sn;
     const fm = flatMask(x, z);
     aux[k * 3] = sstep(.5, .64, fbm2(x / 2600 + 9, z / 2600 - 3, 3)) * (1 - sstep(900, 1500, h)) * sstep(.6, .95, fm) * (h > 1 ? 1 : 0) * .9;
-    aux[k * 3 + 1] = .8 + .4 * fbm2(x / 4200 + 5, z / 4200 - 2, 3);
+    aux[k * 3 + 1] = (.8 + .4 * fbm2(x / 4200 + 5, z / 4200 - 2, 3)) * (h < WATER_Y ? .5 : h < 0 ? .78 : 1);   // 물밑·젖은 모래는 어둡게
     aux[k * 3 + 2] = sstep(3, -3, h);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.setAttribute('aux', new THREE.BufferAttribute(aux, 3));
@@ -348,8 +349,81 @@ function buildTerrainMesh(G, skip) {
   const I = TER.inn;
   buildTerrainMesh(I);
   buildTerrainMesh(TER.out, (x, z) => x > I.x0 && x < I.x0 + I.nx * I.s && z > I.z0 && z < I.z0 + I.nz * I.s);
-  const water = new THREE.Mesh(new THREE.PlaneGeometry(70400, 70400).rotateX(-Math.PI / 2), new THREE.MeshPhongMaterial({ color: 0x2b5874, specular: 0x9db6c8, shininess: 110 }));
-  water.position.y = WATER_Y; water.renderOrder = 1; scene.add(water);
+  // 물: 파도 노멀(흐름 방향으로 이동), 하늘 반사(프레넬), 태양 반짝임, 깊이에 따른 색·투명도, 물가 거품
+  const WNRM = (() => { // 타일링되는 파도 노멀맵 (R,G = 기울기, B = 거품용 잡음)
+    const N = 256, c = document.createElement('canvas'); c.width = c.height = N;
+    const g = c.getContext('2d'), img = g.createImageData(N, N), H = new Float32Array(N * N), F = new Float32Array(N * N);
+    const waves = [], foamW = [];
+    for (let i = 0; i < 28; i++) { const kx = Math.round(rand(-10, 10)), kz = Math.round(rand(-10, 10)); if (kx || kz) waves.push([kx, kz, rand(0, 6.28), 1 / Math.pow(Math.hypot(kx, kz), 1.3)]); }
+    for (let i = 0; i < 10; i++) { const kx = Math.round(rand(-4, 4)), kz = Math.round(rand(-4, 4)); if (kx || kz) foamW.push([kx, kz, rand(0, 6.28)]); }
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      let h = 0, f = 0; for (const [kx, kz, ph, a] of waves) h += a * Math.sin((kx * x + kz * y) / N * 6.2832 + ph);
+      for (const [kx, kz, ph] of foamW) f += Math.sin((kx * x + kz * y) / N * 6.2832 + ph);
+      H[y * N + x] = h; F[y * N + x] = f;
+    }
+    let fmin = Infinity, fmax = -Infinity; for (const v of F) { fmin = Math.min(fmin, v); fmax = Math.max(fmax, v); }
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const dx = H[y * N + (x + 1) % N] - H[y * N + (x + N - 1) % N], dz = H[((y + 1) % N) * N + x] - H[((y + N - 1) % N) * N + x];
+      let nx = -dx * 2.2, nz = -dz * 2.2, l = Math.hypot(nx, 1, nz); nx /= l; nz /= l;
+      const k = (y * N + x) * 4; img.data[k] = (nx * .5 + .5) * 255; img.data[k + 1] = (nz * .5 + .5) * 255; img.data[k + 2] = (F[y * N + x] - fmin) / (fmax - fmin) * 255; img.data[k + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; return t;
+  })();
+  const DEPTH_TEX = (() => { // 안쪽 지형 격자의 수심 (0~25m → 0~255)
+    const I = TER.inn, Wd = I.nx + 1, Hd = I.nz + 1, d = new Uint8Array(Wd * Hd * 4);
+    for (let k = 0; k < Wd * Hd; k++) { const v = clamp((WATER_Y - I.h[k]) / 25, 0, 1) * 255; d[k * 4] = d[k * 4 + 1] = d[k * 4 + 2] = v; d[k * 4 + 3] = 255; }
+    const t = new THREE.DataTexture(d, Wd, Hd, THREE.RGBAFormat); t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true; return t;
+  })();
+  WATER_U = { time: { value: 0 }, nrm: { value: WNRM }, depthTex: { value: DEPTH_TEX }, skyCube: { value: skyRT.texture }, sunDir: { value: SUN_DIR },
+    hOrg: { value: new THREE.Vector2(I.x0, I.z0) }, hSize: { value: new THREE.Vector2(I.nx * I.s, I.nz * I.s) },
+    fogColor: { value: new THREE.Color(FOG_COLOR) }, fogNear: { value: 2500 }, fogFar: { value: 24000 } };
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(70800, 70800).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({ transparent: true, uniforms: WATER_U,
+    vertexShader: `varying vec3 vW; varying float vD; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vec4 mv = viewMatrix * w; vD = -mv.z; gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: `uniform float time; uniform sampler2D nrm; uniform sampler2D depthTex; uniform samplerCube skyCube; uniform vec3 sunDir;
+uniform vec2 hOrg; uniform vec2 hSize; uniform vec3 fogColor; uniform float fogNear; uniform float fogFar; varying vec3 vW; varying float vD;
+void main(){
+  vec2 p = vW.xz;
+  float rz = -4300.0 + 700.0 * sin(p.x / 3100.0) + 300.0 * sin(p.x / 1300.0 + 1.0);
+  float dz = 700.0 / 3100.0 * cos(p.x / 3100.0) + 300.0 / 1300.0 * cos(p.x / 1300.0 + 1.0);
+  float inRiver = 1.0 - smoothstep(150.0, 420.0, abs(p.y - rz));
+  vec2 flow = normalize(vec2(1.0, dz)) * 2.2 * inRiver, wind = vec2(0.7, 0.3);
+  vec4 t1 = texture2D(nrm, (p + (flow + wind) * time) / 53.0);
+  vec4 t2 = texture2D(nrm, mat2(0.8, -0.6, 0.6, 0.8) * (p + (flow * 1.4 - wind * 0.6) * time) / 17.3);
+  vec4 t3 = texture2D(nrm, mat2(0.28, 0.96, -0.96, 0.28) * (p + (flow * 0.8 + wind * 1.3) * time) / 131.0);
+  vec2 g = ((t1.rg - 0.5) * 1.1 + (t2.rg - 0.5) * 0.75 + (t3.rg - 0.5) * 0.9) / (1.0 + vD / 900.0);
+  vec3 n = normalize(vec3(g.x, 1.6, g.y));
+  vec3 V = normalize(cameraPosition - vW);
+  float fres = 0.025 + 0.975 * pow(1.0 - max(dot(n, V), 0.0), 5.0);
+  vec3 R = reflect(-V, n); R.y = abs(R.y);
+  vec3 sky = textureCube(skyCube, R).rgb;
+  float sd = max(dot(R, sunDir), 0.0);
+  vec3 spec = vec3(1.0, 0.95, 0.85) * (pow(sd, 600.0) * 9.0 + pow(sd, 60.0) * 0.25);
+  vec2 huv = (p - hOrg) / hSize;
+  float depth = (huv.x > 0.0 && huv.x < 1.0 && huv.y > 0.0 && huv.y < 1.0) ? texture2D(depthTex, huv).r * 25.0 : 25.0;
+  vec3 body = mix(vec3(0.24, 0.37, 0.31), vec3(0.06, 0.19, 0.22), smoothstep(0.4, 9.0, depth));
+  body = mix(body, vec3(0.32, 0.33, 0.23), inRiver * 0.4);
+  body *= 0.55 + 0.45 * max(dot(n, sunDir), 0.0);
+  vec3 col = mix(body, sky * 0.95, clamp(fres * 1.15, 0.0, 1.0)) + spec;
+  float fn = texture2D(nrm, p / 9.0 + flow * time / 9.0).b;
+  float foam = (1.0 - smoothstep(0.05, 1.4, depth)) * smoothstep(0.42, 0.7, fn + 0.25 * sin(time * 1.6 - depth * 5.0));
+  col = mix(col, vec3(0.9, 0.94, 0.95), foam * 0.85);
+  float a = max(max(mix(0.3, 0.96, smoothstep(0.0, 4.5, depth)), fres), foam);
+  float f = smoothstep(fogNear, fogFar, vD);
+  gl_FragColor = vec4(mix(col, fogColor, f), mix(a, 1.0, f));
+}` }));
+  water.position.y = WATER_Y; water.renderOrder = 0; scene.add(water);
+  // 강 위의 작은 배들 (항적을 남기며 하류로)
+  const boatMat = new THREE.MeshLambertMaterial({ color: 0xffffff }), hullShape = new THREE.Shape();
+  [[-1.3, 0], [1.3, 0], [1.6, 1.2], [0, 1.4], [-1.6, 1.2]].forEach((q, i) => i ? hullShape.lineTo(q[0], q[1]) : hullShape.moveTo(q[0], q[1]));
+  for (let i = 0; i < 4; i++) {
+    const b = new THREE.Group(), L = rand(9, 14), col = [0xf2f2ee, 0x9a2a22, 0x2a4a6a, 0xd8c8a0][i];
+    const hull = new THREE.Mesh(new THREE.ExtrudeGeometry(hullShape, { depth: L, bevelEnabled: false }).translate(0, 0, -L / 2), new THREE.MeshLambertMaterial({ color: col }));
+    const bow = new THREE.Mesh(new THREE.ConeGeometry(1.6, 3.5, 4).rotateX(-Math.PI / 2).rotateZ(Math.PI / 4).translate(0, .8, -L / 2 - 1.6), new THREE.MeshLambertMaterial({ color: col }));
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.8, L * .3), boatMat); cab.position.set(0, 2.2, L * .1);
+    b.add(hull, bow, cab); b.traverse(o => { if (o.isMesh) o.castShadow = true; }); scene.add(b);
+    BOATS.push({ g: b, x: rand(-11000, 11000), v: rand(3, 6) * (Math.random() < .5 ? 1 : -1), L, wakeT: 0, ph: rand(0, 6) });
+  }
 }
 // 나무 (침엽수·활엽수, 숲 지대에 밀집) 와 마을
 {
@@ -489,6 +563,14 @@ function updateSky(dt) {
   skyBakeT -= dt;   // 하늘(그라데이션·연무·권운)은 큐브맵에 가끔만 다시 그림
   if (skyBakeT <= 0 || Math.abs(alt - skyBakeAlt) > 150) { skyBakeT = 2; skyBakeAlt = alt; SKYB_U.alt.value = alt; SKYB_U.time.value = skyTime; skyCubeCam.update(renderer, skyBakeScene); }
   CLOUD_U.fogNear.value = scene.fog.near; CLOUD_U.fogFar.value = scene.fog.far; CLOUD_U.fogColor.value.copy(scene.fog.color);
+  if (WATER_U) { WATER_U.time.value = skyTime; WATER_U.fogNear.value = scene.fog.near; WATER_U.fogFar.value = scene.fog.far; WATER_U.fogColor.value.copy(scene.fog.color); }
+  for (const b of BOATS) { // 배: 강 중심선을 따라 이동, 출렁임, 항적
+    b.x += b.v * dt; if (b.x > 12500) b.x = -12500; if (b.x < -12500) b.x = 12500;
+    const z = riverZ(b.x), dz = 700 / 3100 * Math.cos(b.x / 3100) + 300 / 1300 * Math.cos(b.x / 1300 + 1), yaw = Math.atan2(-1, -dz) + (b.v < 0 ? Math.PI : 0);
+    b.g.position.set(b.x, WATER_Y - .3 + Math.sin(skyTime * 1.3 + b.ph) * .12, z + (b.v > 0 ? 18 : -18)); b.g.rotation.set(Math.sin(skyTime * .9 + b.ph) * .03, yaw, Math.sin(skyTime * 1.1 + b.ph) * .04);
+    b.wakeT -= dt;
+    if (b.wakeT <= 0 && b.g.position.distanceToSquared(c) < 4000 * 4000) { b.wakeT = .15; const s = Math.sign(b.v); emit(FXS, { x: b.x - s * b.L * .55, y: WATER_Y + .3, z: b.g.position.z, vx: rand(-1, 1), vz: rand(-1, 1), life: 5, s0: 2.5, s1: 11, c0: [.92, .95, .96], a: .45, frame: 2 }); }
+  }
   for (const s of [FXF, FXS]) { s.mat.uniforms.fogNear.value = scene.fog.near; s.mat.uniforms.fogFar.value = scene.fog.far; s.mat.uniforms.fogColor.value.copy(scene.fog.color); }
   // 뒤에서 앞으로 정렬 (0.1초마다)
   cloudSortT -= dt; if (cloudSortT > 0) return; cloudSortT = .1;
@@ -654,6 +736,7 @@ function addDebris(pos, size, n, burnChance) {
 function explosion(pos, size, noSound) {
   size = size || 1;
   const th = terrainHeight(pos.x, pos.z), low = pos.y - th < 5 + size * 4, X = pos.x, Y = pos.y, Z = pos.z;
+  const wet = low && groundHeight(X, Z) < WATER_Y + .5;   // 수면 위 폭발
   const big = Math.sqrt(size);
   // 1) 섬광
   emit(FXF, { x: X, y: Y, z: Z, life: .16 + .05 * size, s0: 30 * size, s1: 80 * size, c0: [1, .97, .85], c1: [1, .7, .35], frame: 3, a: 1 });
@@ -671,10 +754,10 @@ function explosion(pos, size, noSound) {
       c0: [1, .78, .4], c1: [.7, .2, .03], frame: 1, drag: 3, buoy: 6, rs: rand(-1.5, 1.5), a: .55 });
   }
   // 3) 검은 연기: 불덩이 뒤에 서서히 나타나 피어오름
-  const ns = Math.round(10 + 8 * size);
+  const ns = Math.round((10 + 8 * size) * (wet ? .4 : 1));
   for (let i = 0; i < ns; i++) {
     _dv.set(rand(-1, 1), low ? rand(.2, 1) : rand(-1, 1), rand(-1, 1)).normalize().multiplyScalar(rand(3, 14) * big);
-    const v = rand(.1, .2);
+    const v = wet ? rand(.5, .62) : rand(.1, .2);
     emit(FXS, { x: X + rand(-2, 2) * size, y: Y + rand(0, 3) * size, z: Z + rand(-2, 2) * size, vx: _dv.x, vy: _dv.y, vz: _dv.z, life: rand(3.5, 7) * (.7 + .3 * size),
       s0: 8 * size, s1: rand(40, 70) * size, c0: [v, v * .95, v * .9], c1: [.42, .41, .4], a: .78, frame: 2, drag: 1.1, buoy: rand(2, 6) * big, fin: .12, rs: rand(-.4, .4) });
   }
@@ -683,7 +766,15 @@ function explosion(pos, size, noSound) {
   for (let i = 0; i < nsp; i++) spark(X, Y, Z, rand(40, 110) * big, low ? .6 : 0, rand(.5, 1.3), [1, rand(.55, .85), .25]);
   // 5) 파편
   if (size >= .9) addDebris(pos, size, Math.round(5 * size), .35);
-  if (low) { // 지면 폭발: 흙 분출, 먼지 고리, 지면 섬광, 그을음, 연기 기둥
+  if (wet) { // 수면 폭발: 하얀 물기둥, 물보라 안개, 거품 고리
+    for (let i = 0; i < Math.round(22 + 14 * size); i++) {
+      _dv.set(rand(-1, 1) * .3, 1, rand(-1, 1) * .3).normalize().multiplyScalar(rand(28, 90) * big);
+      emit(FXS, { x: X + rand(-2, 2), y: WATER_Y + .5, z: Z + rand(-2, 2), vx: _dv.x, vy: _dv.y, vz: _dv.z, life: rand(2.2, 4), s0: 3 * size, s1: rand(14, 26) * size, c0: [1.2, 1.22, 1.25], c1: [.95, .98, 1.02], a: .9, frame: 2, grav: 16, drag: .5 });
+    }
+    for (let i = 0; i < 12; i++) { const a = i / 12 * 6.28; emit(FXS, { x: X, y: WATER_Y + 2, z: Z, vx: Math.cos(a) * 22 * big, vy: rand(2, 6), vz: Math.sin(a) * 22 * big, life: rand(3, 5), s0: 8 * size, s1: 34 * size, c0: [.9, .93, .96], a: .45, frame: 2, drag: 1.2 }); }
+    const r = usePool(rings); r.t = 0; r.max = 1.4; r.s = 60 * big; r.m.material.color.setHex(0xeef4f6); r.m.position.set(X, WATER_Y + .2, Z);
+  }
+  if (low && !wet) { // 지면 폭발: 흙 분출, 먼지 고리, 지면 섬광, 그을음, 연기 기둥
     for (let i = 0; i < Math.round(12 + 10 * size); i++) {
       _dv.set(rand(-1, 1) * .5, 1, rand(-1, 1) * .5).normalize().multiplyScalar(rand(14, 45) * big);
       const b = rand(.32, .45);
@@ -691,7 +782,7 @@ function explosion(pos, size, noSound) {
     }
     for (let i = 0; i < 10; i++) { const a = i / 10 * 6.28; emit(FXS, { x: X, y: th + 1.5, z: Z, vx: Math.cos(a) * 30 * big, vy: 1, vz: Math.sin(a) * 30 * big, life: rand(2, 3.5), s0: 6 * size, s1: 24 * size, c0: [.55, .5, .42], c1: [.62, .6, .55], a: .5, frame: 2, drag: 1.6 }); }
     for (let i = 0; i < Math.round(3 * size); i++) emit(FXS, { x: X + rand(-4, 4), y: th + 4, z: Z + rand(-4, 4), vx: rand(-1, 1), vy: rand(10, 18) * big, vz: rand(-1, 1), life: rand(7, 11), s0: 14 * size, s1: 70 * size, c0: [.12, .11, .1], c1: [.45, .44, .43], a: .6, frame: 2, drag: .3, buoy: 1, fin: .2 });
-    const r = usePool(rings); r.t = 0; r.max = .8; r.s = 75 * big; r.m.position.set(X, th + .15, Z);
+    const r = usePool(rings); r.t = 0; r.max = .8; r.s = 75 * big; r.m.material.color.setHex(0xb8a27e); r.m.position.set(X, th + .15, Z);
     const gl = usePool(glows); gl.t = 0; gl.max = .6; gl.s = 50 * size; gl.m.position.set(X, th + .2, Z);
     const sc = usePool(scorches); const ss = rand(9, 13) * size; sc.m.scale.set(ss, 1, ss); sc.m.rotation.y = rand(0, 6); sc.m.position.set(X, th + .06, Z);
   }
@@ -743,6 +834,7 @@ function updateFX(dt) {
       d.v.y -= 9.8 * dt; d.v.multiplyScalar(1 - .15 * dt); d.p.addScaledVector(d.v, dt);
       _dq.setFromAxisAngle(d.ax, d.w * dt); d.q.premultiply(_dq);
       const gh = terrainHeight(d.p.x, d.p.z) + d.s.y * .6;
+      if (d.p.y < gh && groundHeight(d.p.x, d.p.z) < WATER_Y) { emit(FXS, { x: d.p.x, y: WATER_Y + .5, z: d.p.z, vy: 9, life: 1.5, s0: 2, s1: 9, c0: [.92, .95, .97], a: .7, frame: 2, grav: 10 }); d.life = 0; d.bounce = 3; continue; }
       if (d.p.y < gh) { d.p.y = gh; d.bounce++; d.v.y = Math.abs(d.v.y) * .3; d.v.x *= .45; d.v.z *= .45; d.w *= .5; if (d.bounce === 1) emit(FXS, { x: d.p.x, y: gh, z: d.p.z, vy: 3, life: 1.6, s0: 2, s1: 8, c0: [.5, .45, .38], a: .6, frame: 2 }); }
       d.trail -= dt;
       if (d.trail <= 0 && d.bounce === 0) {
@@ -1603,7 +1695,9 @@ function updateBullets(dt) {
       }
     }
     if (!dead && b.pos.y <= terrainHeight(b.pos.x, b.pos.z)) {
-      dead = true; spawnP(b.pos, _pv.set(0, 6, 0), 1.2, 3, 12, 0x8a7a5a, .7, false);
+      dead = true;
+      if (groundHeight(b.pos.x, b.pos.z) < WATER_Y) { b.pos.y = WATER_Y; for (let k = 0; k < 2; k++) spawnP(b.pos, _pv.set(rand(-1.5, 1.5), rand(7, 13), rand(-1.5, 1.5)), rand(.8, 1.3), 1, 4, 0xeef3f5, .75, false); }
+      else spawnP(b.pos, _pv.set(0, 6, 0), 1.2, 3, 12, 0x8a7a5a, .7, false);
     }
     if (!dead && b.life <= 0) {
       dead = true;
