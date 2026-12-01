@@ -34,6 +34,8 @@
   .tb.red{border-color:rgba(255,120,90,.75);color:#ffb19c}
   .touchOnly{display:none}
   @media (pointer:coarse){ .keys{display:none} .touchOnly{display:block} .card{padding:16px} .card h1{font-size:22px} }
+  #muteBtn{position:fixed;top:10px;right:calc(max(10px,env(safe-area-inset-right)) + 48px);z-index:15;height:40px;padding:0 10px;border-radius:10px;
+    background:rgba(10,20,15,.5);border:1.5px solid rgba(93,255,138,.6);color:var(--hud);font-size:13px;font-weight:700;display:none;font-family:inherit}
   #pauseBtn{position:fixed;top:10px;right:max(10px,env(safe-area-inset-right));z-index:15;width:40px;height:40px;border-radius:10px;
     background:rgba(10,20,15,.5);border:1.5px solid rgba(93,255,138,.6);color:var(--hud);font-size:16px;font-weight:800;display:none}
 </style>
@@ -57,6 +59,7 @@
   <div class="tb red" data-act="flareBreak" style="right:max(18px,env(safe-area-inset-right));bottom:112px;width:84px;height:40px;font-size:12px">플레어<br>+회피</div>
 </div>
 <button id="pauseBtn" aria-label="일시정지">II</button>
+<button id="muteBtn" aria-label="소리 켜기/끄기">소리</button>
 
 <div id="menu" class="overlay">
   <div class="card">
@@ -75,6 +78,7 @@
       <b>X</b><span>플레어 발사</span>
       <b>V</b><span>플레어 발사 + 자동 회피 기동</span>
       <b>P / Esc</b><span>일시정지</span>
+      <b>M</b><span>소리 켜기 / 끄기</span>
     </div>
     <p class="touchOnly" style="color:var(--ink)">왼쪽 스틱: 위=상승, 아래=하강, 좌우=선회 · 추력 +/− 버튼 · 오른쪽: 기관포(누르고 있기), 공대공·공대지 미사일, 폭탄, 플레어, 좌/우 회피, 플레어+회피</p>
     <p>이륙: 추력 최대 → 속도 280km/h에서 기수 상승. 착륙 후 활주로에 정지하면 재무장·수리됩니다.</p>
@@ -413,11 +417,12 @@ function explosion(pos, size, noSound) {
   }
   // 소리(음속 지연)·진동·화면 섬광
   const d = pos.distanceTo(player.pos), delay = Math.min(d / 343, 4);
-  if (!noSound) sfxBoom(clamp(1 - d / 7000, .04, 1) * Math.min(size, 1.8), d, delay);
+  if (!noSound) sfxBoom(clamp(500 / (d + 500), .03, 1) * Math.min(size, 1.8), d, delay, pos);
   if (d < 700) pendingShake.push({ t: delay, a: (1 - d / 700) * 1.3 * Math.min(size, 2) });
   if (d < 900) { _dv.copy(pos).sub(camera.position).normalize(); const fw = camera.getWorldDirection(_ds); if (_dv.dot(fw) > .3) flashFx = Math.max(flashFx, (1 - d / 900) * .45 * Math.min(size, 2)); }
 }
 function flakPuff(pos) {
+  { const d = pos.distanceTo(player.pos); if (d < 3000) { snd({ dur: 1.0, f: Math.max(90, 420 - d / 9), to: 60, g: .55 * clamp(150 / (d + 150), 0, 1), src: 'brown', delay: d / 343, bus: 'ext', pan: panOf(pos) }); if (d < 250) snd({ dur: .12, f: 3000, type: 'highpass', g: .3 * (1 - d / 250), delay: d / 343, pan: panOf(pos) }); } }
   emit(FXF, { x: pos.x, y: pos.y, z: pos.z, life: .12, s0: 8, s1: 20, c0: [1, .9, .6], c1: [1, .5, .1], frame: 3 });
   for (let i = 0; i < 5; i++) emit(FXS, { x: pos.x + rand(-2, 2), y: pos.y + rand(-2, 2), z: pos.z + rand(-2, 2), vx: rand(-5, 5), vy: rand(-2, 4), vz: rand(-5, 5), life: rand(3, 5), s0: 6, s1: rand(22, 34), c0: [.06, .06, .06], c1: [.3, .3, .3], a: .85, frame: 2, drag: 1.5, rs: rand(-.5, .5) });
   for (let i = 0; i < 6; i++) spark(pos.x, pos.y, pos.z, 60, 0, .35, [1, .75, .4]);
@@ -474,53 +479,157 @@ function updateFX(dt) {
   flashFx = Math.max(0, flashFx - dt * 2.5);
 }
 
-// ---------------- 오디오 ----------------
-let AC = null, master = null, engOsc = null, engOsc2 = null, engGain = null, engFilt = null, windGain = null, noiseBuf = null;
+// ---------------- 오디오 (WebAudio 절차적 합성) ----------------
+// 버스: master(압축기) ← 엔진·바람 / ckBus(조종석 경보음) / extBus(바깥 소리: 캐노피를 거쳐 고음이 깎임)
+let AC = null, master = null, extBus = null, ckBus = null, noiseBuf = null, brownBuf = null, SND = null, muted = false;
+try { muted = localStorage.getItem('skystrike-mute') === '1'; } catch (e) { }
 function initAudio() {
   if (AC) return;
   try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
-  master = AC.createGain(); master.gain.value = .55; master.connect(AC.destination);
-  noiseBuf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate);
-  const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-  engFilt = AC.createBiquadFilter(); engFilt.type = 'lowpass'; engFilt.frequency.value = 400;
-  engGain = AC.createGain(); engGain.gain.value = 0;
-  engOsc = AC.createOscillator(); engOsc.type = 'sawtooth'; engOsc.frequency.value = 55;
-  engOsc2 = AC.createOscillator(); engOsc2.type = 'triangle'; engOsc2.frequency.value = 110;
-  engOsc.connect(engFilt); engOsc2.connect(engFilt); engFilt.connect(engGain); engGain.connect(master);
-  const wn = AC.createBufferSource(); wn.buffer = noiseBuf; wn.loop = true;
-  const wf = AC.createBiquadFilter(); wf.type = 'bandpass'; wf.frequency.value = 900; wf.Q.value = .6;
-  windGain = AC.createGain(); windGain.gain.value = 0;
-  wn.connect(wf); wf.connect(windGain); windGain.connect(master);
-  engOsc.start(); engOsc2.start(); wn.start();
+  const comp = AC.createDynamicsCompressor();
+  comp.threshold.value = -16; comp.knee.value = 14; comp.ratio.value = 4; comp.attack.value = .004; comp.release.value = .25; comp.connect(AC.destination);
+  master = AC.createGain(); master.gain.value = muted ? 0 : .85; master.connect(comp);
+  const extF = AC.createBiquadFilter(); extF.type = 'lowpass'; extF.frequency.value = 4200; extF.Q.value = .5; extF.connect(master);
+  extBus = AC.createGain(); extBus.connect(extF);
+  ckBus = AC.createGain(); ckBus.gain.value = .9; ckBus.connect(master);
+  const len = AC.sampleRate * 2;
+  noiseBuf = AC.createBuffer(1, len, AC.sampleRate); brownBuf = AC.createBuffer(1, len, AC.sampleRate);
+  const wd = noiseBuf.getChannelData(0), bd = brownBuf.getChannelData(0); let last = 0;
+  for (let i = 0; i < len; i++) { wd[i] = Math.random() * 2 - 1; last = (last + .02 * (Math.random() * 2 - 1)) / 1.02; bd[i] = last * 3.5; }
+  const loop = buf => { const s = AC.createBufferSource(); s.buffer = buf; s.loop = true; s.start(0, Math.random() * 1.5); return s; };
+  const gain = (v, to) => { const g = AC.createGain(); g.gain.value = v; if (to) g.connect(to); return g; };
+  const filt = (type, f, q, to) => { const x = AC.createBiquadFilter(); x.type = type; x.frequency.value = f; x.Q.value = q || .7; if (to) x.connect(to); return x; };
+  const osc = (type, f, to) => { const o = AC.createOscillator(); o.type = type; o.frequency.value = f; if (to) o.connect(to); o.start(); return o; };
+  SND = { known: new WeakSet(), breathT: 0, pullT: 0, stallT: 0, cautT: 0, crackT: 0, lastGndLk: false, chirpT: 0 };
+  // 엔진: 저음 럼블 + 코어 소음 + 터빈 휘슬(비브라토) + 애프터버너 굉음(펄럭임)
+  SND.rumG = gain(0, master); SND.rumF = filt('lowpass', 150, .7, SND.rumG); loop(brownBuf).connect(SND.rumF);
+  SND.coreG = gain(0, master); SND.coreF = filt('bandpass', 600, .6, SND.coreG); loop(noiseBuf).connect(SND.coreF);
+  SND.whG = gain(0, master); SND.wh1 = osc('sine', 2400, SND.whG); SND.wh2 = osc('triangle', 3550, gain(.3, SND.whG));
+  const vib = osc('sine', 6.5), vibG = gain(12); vib.connect(vibG); vibG.connect(SND.wh1.frequency);
+  SND.abG = gain(0, master); SND.abF = filt('lowpass', 650, .5, SND.abG); loop(brownBuf).connect(SND.abF);
+  const ab2 = filt('bandpass', 1400, .4, gain(.25, SND.abG)); loop(noiseBuf).connect(ab2);
+  SND.abFlut = gain(0); const flF = filt('lowpass', 16, .5); loop(noiseBuf).connect(flF); flF.connect(SND.abFlut); SND.abFlut.connect(SND.abG.gain);
+  // 바람 / 버핏(고G·실속 시 기체 떨림)
+  SND.windG = gain(0, master); SND.windF = filt('bandpass', 800, .5, SND.windG); loop(noiseBuf).connect(SND.windF);
+  SND.bufG = gain(0, master); SND.bufF = filt('lowpass', 85, 1.2, SND.bufG); loop(brownBuf).connect(SND.bufF);
+  const bufAM = osc('sine', 9), bufAMG = gain(0); bufAM.connect(bufAMG); bufAMG.connect(SND.bufG.gain); SND.bufAMG = bufAMG;
+  // 지상 활주: 타이어 럼블 + 활주로 이음매 덜컹임
+  SND.rollG = gain(0, master); SND.rollF = filt('lowpass', 170, .8, SND.rollG); loop(brownBuf).connect(SND.rollF);
+  SND.bump = osc('square', 5); SND.bumpG = gain(0); SND.bump.connect(SND.bumpG); SND.bumpG.connect(SND.rollG.gain);
+  // 기관포: 개틀링 '브르르르' (잡음을 초당 95회 펄스로 변조) + 몸체 진동 + 총열 회전음
+  SND.gunG = gain(0, master);
+  const gunN = filt('bandpass', 1100, .6); loop(noiseBuf).connect(gunN);
+  const gunAM = gain(.5, SND.gunG); gunN.connect(gunAM);
+  const gunP = osc('square', 95), gunPG = gain(.5); gunP.connect(gunPG); gunPG.connect(gunAM.gain);
+  const gunBody = filt('lowpass', 300, 1.2, gain(.5, SND.gunG)); gunP.connect(gunBody);
+  SND.spinG = gain(0, master); SND.spin = osc('sawtooth', 180, filt('bandpass', 1300, 3, SND.spinG));
+  // 공대공 미사일 시커: 탐색 중 낮은 '그르르', 록온 시 높은 연속음
+  SND.seekG = gain(0, ckBus); SND.seek = osc('triangle', 420, filt('lowpass', 3000, .7, SND.seekG));
+  const sl = osc('sine', 17); SND.seekLfo = gain(70); sl.connect(SND.seekLfo); SND.seekLfo.connect(SND.seek.frequency);
+  // RWR: 지대공 레이더 추적(단속음), 미사일 접근(빠른 워블)
+  SND.samG = gain(0, ckBus); osc('square', 1000, filt('lowpass', 2200, .7, SND.samG));
+  const samL = osc('square', 4), samD = gain(0); samL.connect(samD); samD.connect(SND.samG.gain); SND.samD = samD;
+  SND.mslG = gain(0, ckBus); SND.msl = osc('square', 1900, filt('lowpass', 3200, .7, SND.mslG));
+  SND.mslL = osc('square', 9); const mslD = gain(450); SND.mslL.connect(mslD); mslD.connect(SND.msl.frequency);
 }
-function noiseHit(dur, freq, gain, type, q, sweepTo, delay) {
-  if (!AC || gain <= 0.001) return;
-  const t = AC.currentTime + (delay || 0);
-  const s = AC.createBufferSource(); s.buffer = noiseBuf; s.playbackRate.value = rand(.8, 1.2);
-  const f = AC.createBiquadFilter(); f.type = type || 'lowpass'; f.frequency.setValueAtTime(freq, t); f.Q.value = q || 1;
-  if (sweepTo) f.frequency.exponentialRampToValueAtTime(sweepTo, t + dur);
-  const g = AC.createGain(); g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  s.connect(f); f.connect(g); g.connect(master); s.start(t, rand(0, 1)); s.stop(t + dur + .05);
+function snd(o) { // 잡음 기반 단발음: dur f g type q to(스윕) delay pan bus src att rate
+  if (!AC || !(o.g > .001)) return;
+  const t = AC.currentTime + (o.delay || 0);
+  const s = AC.createBufferSource(); s.buffer = o.src === 'brown' ? brownBuf : noiseBuf; s.playbackRate.value = o.rate || rand(.85, 1.15);
+  const f = AC.createBiquadFilter(); f.type = o.type || 'lowpass'; f.frequency.setValueAtTime(o.f, t); f.Q.value = o.q || .8;
+  if (o.to) f.frequency.exponentialRampToValueAtTime(o.to, t + o.dur);
+  const g = AC.createGain(); g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(o.g, t + (o.att || .004)); g.gain.exponentialRampToValueAtTime(.0001, t + o.dur);
+  s.connect(f); f.connect(g); route(g, o).connect(o.bus === 'ext' ? extBus : o.bus === 'ck' ? ckBus : master);
+  s.start(t, rand(0, 1.5)); s.stop(t + o.dur + .05);
 }
-function beep(freq, dur, gain, type) {
+function tone(o) { // 발진기 단발음: f f2(스윕) dur g type delay bus pan
+  if (!AC || !(o.g > .001)) return;
+  const t = AC.currentTime + (o.delay || 0), os = AC.createOscillator(), g = AC.createGain();
+  os.type = o.type || 'sine'; os.frequency.setValueAtTime(o.f, t); if (o.f2) os.frequency.exponentialRampToValueAtTime(o.f2, t + o.dur);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(o.g, t + .006); g.gain.setValueAtTime(o.g, t + o.dur * .7); g.gain.exponentialRampToValueAtTime(.0001, t + o.dur);
+  os.connect(g); route(g, o).connect(o.bus === 'ext' ? extBus : o.bus === 'ck' ? ckBus : master); os.start(t); os.stop(t + o.dur + .02);
+}
+function route(node, o) { if (o.pan && AC.createStereoPanner) { const p = AC.createStereoPanner(); p.pan.value = clamp(o.pan, -1, 1); node.connect(p); return p; } return node; }
+const _av = new V3(), _ar = new V3();
+function panOf(pos) { _av.copy(pos).sub(camera.position).normalize(); _ar.set(1, 0, 0).applyQuaternion(camera.quaternion); return clamp(_av.dot(_ar), -1, 1) * .85; }
+function noiseHit(dur, freq, gain, type, q, sweepTo, delay) { snd({ dur, f: freq, g: gain, type, q, to: sweepTo, delay }); }
+function beep(freq, dur, gain, type) { tone({ f: freq, dur, g: gain || .06, type: type || 'square', bus: 'ck' }); }
+function sfxBoom(v, d, delay, pos) { // 굉음(아음속 쿵) + 중음 + 근거리 파열음 + 파편 소리, 거리만큼 지연·방향 패닝
   if (!AC) return;
-  const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain();
-  o.type = type || 'square'; o.frequency.value = freq;
-  g.gain.setValueAtTime(gain || .08, t); g.gain.setValueAtTime(gain || .08, t + dur * .8); g.gain.linearRampToValueAtTime(0, t + dur);
-  o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + .02);
+  const far = clamp(d / 5000, 0, 1), pan = pos ? panOf(pos) : 0;
+  tone({ f: 70 - far * 25, f2: 28, dur: 1.2, g: .5 * v, type: 'sine', delay, bus: 'ext', pan });
+  snd({ dur: 3.2, f: 260 - far * 150, to: 30, g: 1.0 * v, src: 'brown', delay, bus: 'ext', pan, att: .01 });
+  snd({ dur: 1.4, f: 1000 - far * 700, to: 120, g: .45 * v, q: .6, delay, bus: 'ext', pan });
+  if (d < 1500) snd({ dur: .25, f: 2400, g: .6 * v * (1 - d / 1500), type: 'bandpass', q: .7, delay, pan });
+  if (d < 1200) for (let i = 0; i < 6; i++) snd({ dur: .06, f: 3800, g: .09 * v, type: 'highpass', delay: delay + rand(.3, 1.6), pan: pan + rand(-.3, .3) });
 }
-function sfxBoom(v, d, delay) { // 낮은 굉음 + 근거리 파열음 + 파편 소리 (거리만큼 늦게 도착)
-  if (!AC) return;
-  const far = clamp(d / 5000, 0, 1);
-  noiseHit(2.8, 260 - far * 150, 1.1 * v, 'lowpass', .8, 32, delay);
-  noiseHit(1.3, 950 - far * 650, .5 * v, 'lowpass', .6, 110, delay);
-  if (d < 1500) noiseHit(.22, 2200, .55 * v * (1 - d / 1500), 'bandpass', .7, 0, delay);
-  if (d < 1200) for (let i = 0; i < 5; i++) noiseHit(.07, 3600, .1 * v, 'highpass', .7, 0, delay + rand(.25, 1.5));
+function sfxMissile(owner, pos) {
+  if (owner === 'player') { // 사출 '쿵' + 로켓 모터 굉음이 멀어짐
+    const pan = (player.hp_i || 1) * .45;
+    snd({ dur: .3, f: 160, g: .55, src: 'brown', pan });
+    snd({ dur: 2.2, f: 2800, to: 420, g: .5, type: 'bandpass', q: .5, pan, att: .02 });
+    snd({ dur: 1.6, f: 600, to: 120, g: .4, src: 'brown', pan });
+  } else { const d = pos.distanceTo(player.pos); if (d < 7000) snd({ dur: 2.5, f: 900, to: 200, g: .35 * (1 - d / 7000), src: 'brown', delay: d / 343, bus: 'ext', pan: panOf(pos) }); }
 }
-const sfxGun = () => noiseHit(.07, 2400, .22, 'bandpass', .8);
-const sfxMissile = () => noiseHit(1.4, 3000, .35, 'bandpass', .5, 300);
-const sfxFlare = () => noiseHit(.35, 5000, .18, 'highpass', .5);
-const sfxHit = () => noiseHit(.15, 1500, .5, 'bandpass', 2);
+function sfxFlare(n) { for (let i = 0; i < (n || 2); i++) { snd({ dur: .14, f: 260, g: .4, src: 'brown', delay: i * .09 }); snd({ dur: .5, f: 5200, g: .07, type: 'highpass', delay: i * .09 }); } }
+function sfxHit() { // 금속 피격음
+  snd({ dur: .28, f: 2600, q: 7, type: 'bandpass', g: .5 }); snd({ dur: .35, f: 220, g: .5, src: 'brown' });
+  tone({ f: rand(760, 880), dur: .4, g: .06 }); tone({ f: rand(1300, 1450), dur: .3, g: .04 });
+}
+function sfxClunk(delay) { snd({ dur: .2, f: 300, g: .45, src: 'brown', delay }); tone({ f: 180, f2: 120, dur: .15, g: .08, type: 'triangle', delay }); snd({ dur: .1, f: 2200, q: 5, type: 'bandpass', g: .12, delay: (delay || 0) + .05 }); }
+function sfxTouchdown() { for (let i = 0; i < 2; i++) { snd({ dur: .22, f: 1700, q: 3, type: 'bandpass', g: .28, delay: i * .14 }); snd({ dur: .25, f: 140, g: .5, src: 'brown', delay: i * .14 }); } }
+function updateAudio(dt) {
+  if (!AC || !SND) return;
+  const t = AC.currentTime, P = player, on = state === 'play' && P.alive;
+  const tc = (prm, v, k) => prm.setTargetAtTime(v, t, k || .08);
+  // 엔진 회전수: 스로틀을 따라 천천히 올라가고(스풀업) 내려감
+  const target = on ? .62 + P.throttle * .38 : 0;
+  P.rpm = (P.rpm || 0) + (target - (P.rpm || 0)) * Math.min(1, dt * (target > (P.rpm || 0) ? .8 : 1.3));
+  P.abLvl = (P.abLvl || 0) + ((on && P.throttle > .95 ? 1 : 0) - (P.abLvl || 0)) * Math.min(1, dt * 2.5);
+  const rpm = P.rpm, r2 = rpm * rpm;
+  tc(SND.rumG.gain, on ? .08 + r2 * .22 : 0); tc(SND.rumF.frequency, 80 + rpm * 170);
+  tc(SND.coreG.gain, on ? r2 * r2 * .08 : 0); tc(SND.coreF.frequency, 280 + rpm * 950);
+  tc(SND.whG.gain, on ? .004 + r2 * .016 : 0, .15); tc(SND.wh1.frequency, 1300 + rpm * 3300, .2); tc(SND.wh2.frequency, (1300 + rpm * 3300) * 1.48, .2);
+  tc(SND.abG.gain, P.abLvl * .3); tc(SND.abFlut.gain, P.abLvl * .2);
+  const air = on && !P.onGround, spd = on ? P.speed : 0;
+  tc(SND.windG.gain, air ? Math.min(.2, (spd / 330) * (spd / 330) * .2) : 0); tc(SND.windF.frequency, 300 + spd * 6);
+  const gl = Math.abs(P.gLoad || 1), stall = air && P.speed < 62;
+  const buffet = air ? clamp((gl - 5) / 4, 0, 1) * .35 + (stall ? .35 : 0) + (P.breakT > 0 ? .2 : 0) : 0;
+  tc(SND.bufG.gain, buffet); tc(SND.bufAMG.gain, buffet * .6);
+  const roll = on && P.onGround && spd > 1 ? Math.min(.32, spd / 90 * .32) : 0;
+  tc(SND.rollG.gain, roll); tc(SND.bumpG.gain, roll * .7); tc(SND.bump.frequency, Math.max(.5, spd / 7.5), .1);
+  // 기관포
+  const firing = on && inp.gun && !P.onGround && P.ammo && P.ammo.gun > 0;
+  tc(SND.gunG.gain, firing ? .4 : 0, firing ? .01 : .03);
+  tc(SND.spin.frequency, firing ? 1100 : 160, firing ? .12 : .6); tc(SND.spinG.gain, firing ? .04 : 0, firing ? .05 : .5);
+  // 시커 톤
+  const seeking = air && P.airTarget && P.ammo && P.ammo.aam > 0, locked = seeking && P.airLockT > AIR_LOCK;
+  tc(SND.seekG.gain, seeking ? (locked ? .045 : .03) : 0, .03); tc(SND.seek.frequency, locked ? 1350 : 420, .02); tc(SND.seekLfo.gain, locked ? 6 : 70, .02);
+  const gLk = !!(air && P.gndTarget && P.gndLockT > GND_LOCK);
+  if (gLk && !SND.lastGndLk) { tone({ f: 1800, dur: .06, g: .05, type: 'square', bus: 'ck' }); tone({ f: 1800, dur: .06, g: .05, type: 'square', bus: 'ck', delay: .1 }); }
+  SND.lastGndLk = gLk;
+  // RWR
+  let nearest = 1e9, inc = 0;
+  for (const m of missiles) if (m.owner !== 'player' && m.target === P) { inc++; nearest = Math.min(nearest, m.pos.distanceTo(P.pos)); }
+  const samLock = on && grounds.some(g => g.alive && g.type === 'sam' && g.lockT > .3);
+  tc(SND.samG.gain, samLock && !inc ? .025 : 0, .02); tc(SND.samD.gain, samLock && !inc ? .025 : 0, .02);
+  tc(SND.mslG.gain, on && inc ? .07 : 0, .02); tc(SND.mslL.frequency, 6 + clamp(1 - nearest / 6000, 0, 1) * 12, .05);
+  SND.chirpT -= dt;
+  if (on && SND.chirpT <= 0) { // 새 위협 탐지 시 짧은 처프
+    for (const e of enemies) if (e.alive && !SND.known.has(e) && e.pos.distanceTo(P.pos) < 12000) { SND.known.add(e); tone({ f: 2400, f2: 1100, dur: .12, g: .04, type: 'square', bus: 'ck' }); tone({ f: 2400, f2: 1100, dur: .12, g: .04, type: 'square', bus: 'ck', delay: .16 }); SND.chirpT = .5; break; }
+    for (const g of grounds) if (g.alive && g.type === 'sam' && g.lockT > .3 && !SND.known.has(g)) { SND.known.add(g); tone({ f: 1600, f2: 900, dur: .15, g: .04, type: 'square', bus: 'ck' }); SND.chirpT = .5; break; }
+  }
+  // 경고음: 지면 접근(PULL UP), 실속 혼, 마스터 경고
+  SND.pullT -= dt; SND.stallT -= dt; SND.cautT -= dt;
+  if (air && P.pos.y < 250 && P.vel.y < -25 && SND.pullT <= 0) { SND.pullT = .7; tone({ f: 500, f2: 1150, dur: .32, g: .05, type: 'square', bus: 'ck' }); }
+  if (stall && SND.stallT <= 0) { SND.stallT = .45; tone({ f: 330, dur: .25, g: .045, type: 'sawtooth', bus: 'ck' }); }
+  if (on && P.hp < 35 && SND.cautT <= 0) { SND.cautT = 3; tone({ f: 880, dur: .12, g: .04, type: 'square', bus: 'ck' }); tone({ f: 880, dur: .12, g: .04, type: 'square', bus: 'ck', delay: .2 }); }
+  // 고G 항G 호흡
+  SND.breathT -= dt;
+  if (air && gl > 5.5 && SND.breathT <= 0) { SND.breathT = 1.35; snd({ dur: .4, f: 1100, q: 1.4, type: 'bandpass', g: .06, bus: 'ck', att: .15 }); snd({ dur: .5, f: 600, q: 1, type: 'bandpass', g: .08, bus: 'ck', delay: .55, att: .04 }); }
+}
+function setMuted(m) { muted = m; try { localStorage.setItem('skystrike-mute', m ? '1' : '0'); } catch (e) { } if (master) master.gain.setTargetAtTime(m ? 0 : .85, AC.currentTime, .05); const b = document.getElementById('muteBtn'); if (b) b.textContent = m ? '소리 꺼짐' : '소리'; }
+
 
 // ---------------- 공용 ----------------
 const _axis = new V3();
@@ -746,7 +855,7 @@ const player = {
 const MAXAMMO = { gun: 900, aam: 6, agm: 4, bomb: 8, flare: 40 };
 let enemies = [], grounds = [], missiles = [], bullets = [], bombs = [], flares = [];
 let state = 'menu', score = 0, wave = 0, waveTimer = 0, kills = 0, shake = 0, hurtFlash = 0, gameTime = 0;
-let msgs = [], deadTimer = 0, missionDone = false, warnBeepT = 0, lockBeepT = 0, gunSoundT = 0, oobT = 0;
+let msgs = [], deadTimer = 0, missionDone = false, oobT = 0;
 const inp = { pitch: 0, roll: 0, yaw: 0 };
 
 // ---------------- 지상 목표 ----------------
@@ -1110,6 +1219,10 @@ function updateFighter(e, dt) {
     return;
   }
   _toP.copy(player.pos).sub(e.pos); const dist = _toP.length(); _toP.divideScalar(dist || 1);
+  e.flyCd = (e.flyCd || 0) - dt;   // 근접 통과음 (도플러처럼 높은음→낮은음)
+  if (e.prevD < 450 && dist > e.prevD && e.flyCd <= 0 && player.alive) { e.flyCd = 4; const k = 1 - e.prevD / 450, pn = panOf(e.pos);
+    snd({ dur: 2.2, f: 2200, to: 260, g: .5 * k, type: 'bandpass', q: .5, bus: 'ext', pan: pn, att: .05 }); snd({ dur: 2.6, f: 320, to: 70, g: .55 * k, src: 'brown', bus: 'ext', pan: pn, att: .05 }); }
+  e.prevD = dist;
   e.stateT -= dt;
   const threat = missiles.find(m => m.owner === 'player' && m.target === e && m.pos.distanceTo(e.pos) < 2500);
   if (threat && e.state !== 'evade') { e.state = 'evade'; e.stateT = 2.8; e.evSide = Math.random() < .5 ? 1 : -1; }
@@ -1200,6 +1313,7 @@ function updateBullets(dt) {
       for (const e of enemies) if (e.alive && segSphere(b.prev, b.pos, e.pos, 11)) { e.hp -= b.dmg; dead = true; spawnP(b.pos, _pv.set(0, 0, 0), .25, 3, 9, 0xffe080, 1, true); if (e.hp <= 0) killFighter(e); break; }
       if (!dead) for (const g of grounds) if (g.alive && segSphere(b.prev, b.pos, g.pos, g.r + 2)) { damageGround(g, b.dmg); dead = true; spawnP(b.pos, _pv.set(0, 0, 0), .3, 3, 10, 0xffe080, 1, true); break; }
     } else if (player.alive) {
+      if (!b.flak && !b.cracked && segSphere(b.prev, b.pos, player.pos, 40)) { b.cracked = true; if (SND && SND.crackT < gameTime) { SND.crackT = gameTime + .05; snd({ dur: .04, f: 3200, type: 'highpass', g: .22, pan: panOf(b.pos) }); } }
       if (segSphere(b.prev, b.pos, player.pos, b.flak ? 10 : 9)) {
         dead = true;
         if (!(player.breakT > 0 && Math.random() < .6)) { damagePlayer(b.dmg); sfxHit(); }
@@ -1235,7 +1349,7 @@ function launchMissile(owner, kind, pos, dir, inheritSpeed, target) {
   const mesh = buildMissile(sp.color); scene.add(mesh);
   const m = { owner, kind, pos: pos.clone(), dir: dir.clone().normalize(), speed: inheritSpeed + 20, maxSpeed: sp.speed + (owner === 'player' ? inheritSpeed * .3 : 0),
     accel: sp.accel, turn: sp.turn, life: sp.life, target, mesh, smokeT: 0, prev: pos.clone(), boost: owner === 'player' && kind !== 'sam' ? .35 : 0, warned: false };
-  missiles.push(m); sfxMissile();
+  missiles.push(m); sfxMissile(owner, pos);
   return m;
 }
 const _mdes = new V3(), _tp = new V3();
@@ -1264,6 +1378,7 @@ function updateMissile(m, dt) {
     if (!boom) for (const g of grounds) if (g.alive && segSphere(m.prev, m.pos, g.pos, g.r + 6)) { boom = true; dmgPos = m.pos; break; }
   } else {
     if (player.alive && segSphere(m.prev, m.pos, player.pos, sp.prox)) { damagePlayer(sp.dmg); boom = true; sfxHit(); }
+    else if (!m.whoosh && player.alive && segSphere(m.prev, m.pos, player.pos, 120)) { m.whoosh = true; snd({ dur: 1.2, f: 3200, to: 500, g: .4, type: 'bandpass', q: .6, pan: panOf(m.pos), att: .03 }); }
     if (m.target && m.target.isFlare && m.pos.distanceTo(m.target.pos) < 20) boom = true;
   }
   if (!boom && m.pos.y <= terrainHeight(m.pos.x, m.pos.z)) { boom = true; dmgPos = m.pos; }
@@ -1322,7 +1437,7 @@ function dropFlares(owner, n, chance) {
   for (const m of missiles) {
     if (m.target === owner && m.pos.distanceTo(base) < 4000 && Math.random() < chance) { m.target = made[(Math.random() * made.length) | 0]; decoyed++; }
   }
-  if (owner === player) { sfxFlare(); }
+  if (owner === player) sfxFlare(n);
   return decoyed;
 }
 function updateFlares(dt) {
@@ -1406,7 +1521,7 @@ function updatePlayer(dt) {
       if (Math.random() < .05) showMsg('실속! 기수를 내리고 추력을 올리세요', 1, '#ff6a50');
     }
     player.quat.normalize();
-    if (!player.tookOff && player.pos.y > 60) { player.tookOff = true; showMsg('이륙 성공! 기어 업. 북쪽 적 기지로 향하라', 4, '#5dff8a'); }
+    if (!player.tookOff && player.pos.y > 60) { player.tookOff = true; showMsg('이륙 성공! 기어 업. 북쪽 적 기지로 향하라', 4, '#5dff8a'); sfxClunk(.6); sfxClunk(1.1); }
     if (player.tookOff && player.landedT < 0) player.landedT = 0;
   }
   _fwd();
@@ -1422,7 +1537,7 @@ function updatePlayer(dt) {
       const onRw = Math.abs(player.pos.x) < 36 && player.pos.z < RW_Z0 + 60 && player.pos.z > RW_Z1 - 60;
       if (player.airborneT < 2.5 && onRw) { player.pos.y = EYE; }
       else if (onRw && player.vel.y > -8 && Math.abs(_r.y) < .3 && _f.y > -.15 && player.speed < 130) {
-        player.onGround = true; player.pos.y = EYE; showMsg('착륙 성공! 추력을 줄여 정지하면 재무장', 3, '#5dff8a'); player.landedT = 0;
+        player.onGround = true; player.pos.y = EYE; sfxTouchdown(); showMsg('착륙 성공! 추력을 줄여 정지하면 재무장', 3, '#5dff8a'); player.landedT = 0;
       } else playerDie('지면에 충돌했습니다');
     }
   }
@@ -1439,7 +1554,6 @@ function updatePlayer(dt) {
     const muzzle = _tgt.copy(player.pos).addScaledVector(_f, 6).addScaledVector(_u, -1.2).addScaledVector(_r, .8);
     _aim.copy(_f).add(_pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(.004)).normalize();
     fireBullet(muzzle, _aim, 1050, player.vel, 'player', 3, 0xfff2a0, 2.6);
-    gunSoundT -= 1; if (gunSoundT <= 0) { gunSoundT = 2; sfxGun(); }
   }
   updateLocks(dt);
 }
@@ -1461,8 +1575,7 @@ function updateLocks(dt) {
     if (a < bgA) { bgA = a; bg = g; }
   }
   if (bg !== player.gndTarget) { player.gndTarget = bg; player.gndLockT = 0; } else if (bg) player.gndLockT += dt;
-  lockBeepT -= dt;
-  if (player.airTarget && lockBeepT <= 0) { const locked = player.airLockT > .9; beep(locked ? 1400 : 900, locked ? .06 : .05, .04, 'sine'); lockBeepT = locked ? .08 : .25; }
+
 }
 const AIR_LOCK = .9, GND_LOCK = 1.1;
 // ---------------- 무장 발사 ----------------
@@ -1494,7 +1607,7 @@ function dropBomb() {
   player.ammo.bomb--;
   const mesh = bombGeoMesh(); scene.add(mesh);
   const p = hardpoint(); bombs.push({ pos: p, vel: player.vel.clone().add(_pv.set(0, -3, 0)), mesh });
-  noiseHit(.3, 400, .3, 'lowpass');
+  sfxClunk();
   showMsg('폭탄 투하', 1);
 }
 function fireFlare() {
@@ -1512,7 +1625,7 @@ function breakTurn(dir) {
   let lost = 0;
   for (const m of missiles) if (m.owner !== 'player' && m.target === player) { const md = m.pos.distanceTo(player.pos); if (md < 3000 && Math.random() < (md < 1500 ? .6 : .3)) { m.target = null; m.lost = true; lost++; } }
   showMsg((dir < 0 ? '좌측' : '우측') + ' 회피 기동' + (lost ? ' — 미사일 ' + lost + '발 회피' : ''), 1.3, lost ? '#5dff8a' : null);
-  noiseHit(1.2, 600, .25, 'bandpass', .5, 1800);
+  snd({ dur: 1.3, f: 500, to: 1600, g: .18, type: 'bandpass', q: .5, att: .2 });
 }
 function flareBreak() {
   if (!canFire()) return;
@@ -1637,6 +1750,7 @@ addEventListener('keydown', e => {
   if (e.repeat) return;
   if (state === 'menu' && (e.code === 'Enter' || e.code === 'Space')) { startGame(); return; }
   if (e.code === 'KeyP' || e.code === 'Escape') { togglePause(); return; }
+  if (e.code === 'KeyM') { setMuted(!muted); return; }
   if (state !== 'play') return;
   action({ KeyF: 'aam', KeyG: 'agm', KeyB: 'bomb', KeyX: 'flare', KeyQ: 'breakL', KeyE: 'breakR', KeyV: 'flareBreak' }[e.code]);
 });
@@ -1673,6 +1787,7 @@ for (const el of document.querySelectorAll('.tb')) {
   el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
 }
 document.getElementById('pauseBtn').addEventListener('click', togglePause);
+document.getElementById('muteBtn').addEventListener('click', () => setMuted(!muted));
 
 // ---------------- 게임 흐름 ----------------
 const menuEl = document.getElementById('menu'), pauseEl = document.getElementById('pauseMenu'), endEl = document.getElementById('endMenu');
@@ -1691,7 +1806,7 @@ function startGame() {
   state = 'play';
   menuEl.classList.add('hidden'); pauseEl.classList.add('hidden'); endEl.classList.add('hidden');
   touchEl.classList.toggle('on', isTouch);
-  document.getElementById('pauseBtn').style.display = 'block';
+  document.getElementById('pauseBtn').style.display = 'block'; document.getElementById('muteBtn').style.display = 'block'; setMuted(muted);
   showMsg('활주로 정렬 완료. ' + (isTouch ? '추력 + 버튼' : 'W 키') + '로 추력 최대!', 5, '#5dff8a');
 }
 function togglePause() {
@@ -1886,8 +2001,7 @@ function drawHUD(dt) {
     g.strokeStyle = WARN; g.lineWidth = 3;
     for (const a of incomingDirs) { g.beginPath(); g.arc(cx, cy, S * .13, a - .18, a + .18); g.stroke(); }
     g.lineWidth = 1.5;
-    warnBeepT -= dt; if (warnBeepT <= 0) { warnBeepT = clamp(nearestM / 6000, .08, .4); beep(1900, .06, .07); }
-  } else if (samLock && blink) { txt('SAM LOCK', cx, cy + S * .1, 16, '#ffb040', 'center'); warnBeepT -= dt; if (warnBeepT <= 0) { warnBeepT = .6; beep(1100, .1, .05); } }
+  } else if (samLock && blink) { txt('SAM LOCK', cx, cy + S * .1, 16, '#ffb040', 'center'); }
   if (player.pos.y < 250 && !player.onGround && player.vel.y < -25 && blink) txt('PULL UP', cx, cy - S * .14, 20, WARN, 'center');
   if (player.breakT > 0) txt('BREAK', cx, cy - S * .2, 16, '#ffcc40', 'center');
 
@@ -2415,7 +2529,7 @@ function frame(now) {
   sky.position.copy(camera.position);
   sunSprite.position.copy(camera.position).addScaledVector(SUN_DIR, 28000);
   updateAirbase(dt);
-  updateEngineSound();
+  updateAudio(dt);
   renderer.clear(); renderer.render(scene, camera);
   if (state !== 'menu' && CP) { updateCockpit(state === 'play' ? dt : 0); renderer.clearDepth(); renderer.render(cockpitScene, cockpitCam); }
   drawHUD(state === 'play' ? dt : 0);
@@ -2443,16 +2557,6 @@ function step(dt) {
     deadTimer -= dt;
     if (deadTimer <= 0 && state === 'play') endScreen('임무 실패', deathReason + '. 점수 ' + score + ' · 격추 ' + kills, false);
   }
-}
-function updateEngineSound() {
-  if (!AC || !engGain) return;
-  const on = state === 'play' && player.alive;
-  const t = AC.currentTime;
-  engGain.gain.setTargetAtTime(on ? .05 + player.throttle * .12 : 0, t, .1);
-  engOsc.frequency.setTargetAtTime(45 + player.throttle * 70, t, .2);
-  engOsc2.frequency.setTargetAtTime(90 + player.throttle * 140, t, .2);
-  engFilt.frequency.setTargetAtTime(250 + player.throttle * 1100, t, .2);
-  windGain.gain.setTargetAtTime(on ? clamp(player.speed / 350, 0, 1) * .12 : 0, t, .2);
 }
 buildAirbase(); buildCockpit(); setupGround(); resetPlayer();
 requestAnimationFrame(frame);
