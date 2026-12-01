@@ -126,7 +126,8 @@ const glCanvas = document.getElementById('gl');
 const hudCanvas = document.getElementById('hud');
 const hud = hudCanvas.getContext('2d');
 const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+let DPR_CAP = 2;
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, DPR_CAP));
 const scene = new THREE.Scene();
 const FOG_COLOR = 0xb4cbe0;
 scene.fog = new THREE.Fog(FOG_COLOR, 2500, 24000);
@@ -141,7 +142,7 @@ const cpSun = new THREE.DirectionalLight(0xfff3dd, .8); cockpitScene.add(cpSun);
 cockpitScene.add(new THREE.AmbientLight(0x50565c, .45));
 let W = 0, H = 0, DPR = 1, FPX = 1;
 function resize() {
-  W = innerWidth; H = innerHeight; DPR = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight; DPR = Math.min(devicePixelRatio || 1, DPR_CAP); renderer.setPixelRatio(DPR);
   renderer.setSize(W, H, false);
   camera.aspect = W / H; camera.updateProjectionMatrix(); cockpitCam.aspect = W / H; cockpitCam.updateProjectionMatrix();
   hudCanvas.width = W * DPR; hudCanvas.height = H * DPR;
@@ -173,7 +174,6 @@ const groundTex = canvasTex(512, 512, (g, w) => {
   g.globalAlpha = 1;
 });
 groundTex.wrapS = groundTex.wrapT = THREE.RepeatWrapping;
-groundTex.repeat.set(110, 110);
 groundTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
 // ---------------- 하늘 / 조명 ----------------
 const SUN_DIR = new V3(.6, .62, .4).normalize();   // 태양 고도 약 40°
@@ -224,50 +224,176 @@ sky.renderOrder = -1;
 scene.add(sky);
 scene.add(new THREE.HemisphereLight(0xd4e6ff, 0x56653d, 0.82));
 const sun = new THREE.DirectionalLight(0xfff0d8, 1.05); sun.position.copy(SUN_DIR).multiplyScalar(3000); scene.add(sun); scene.add(sun.target);
-renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.shadowMap.autoUpdate = false;
 sun.castShadow = true; { const sz = matchMedia('(pointer:coarse)').matches ? 1024 : 2048; sun.shadow.mapSize.set(sz, sz); }
 Object.assign(sun.shadow.camera, { left: -420, right: 420, top: 420, bottom: -420, near: 100, far: 6000 }); sun.shadow.camera.updateProjectionMatrix();
 sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.4;
 
-// ---------------- 지형 ----------------
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(70000, 70000), new THREE.MeshLambertMaterial({ map: groundTex }));
-ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
-
-// 산 (충돌 대상)
-const mountains = [];
-const mtMat = new THREE.MeshLambertMaterial({ color: 0x6d6a55 });
-const snowMat = new THREE.MeshLambertMaterial({ color: 0xf2f4f6 });
-function addMountain(x, z, r, h) {
-  const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7, 1), mtMat);
-  m.position.set(x, h / 2, z); m.rotation.y = rand(0, 6); scene.add(m);
-  if (h > 1800) { const s = new THREE.Mesh(new THREE.ConeGeometry(r * .28, h * .28, 7, 1), snowMat); s.position.set(x, h - h * .14 + 2, z); s.rotation.y = m.rotation.y; scene.add(s); }
-  mountains.push({ x, z, r, h });
+// ---------------- 지형 (절차적 높이맵: 언덕·산맥·강·호수, 기지 주변은 평탄) ----------------
+const TREES = [];
+const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+function hash2(ix, iz) { let h = Math.imul(ix, 374761393) + Math.imul(iz, 668265263) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967295; }
+function vnoise(x, z) {
+  const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz, ux = fx * fx * (3 - 2 * fx), uz = fz * fz * (3 - 2 * fz);
+  const a = hash2(ix, iz), b = hash2(ix + 1, iz), c = hash2(ix, iz + 1), d = hash2(ix + 1, iz + 1);
+  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
 }
-for (let i = 0; i < 26; i++) {
-  const a = i / 26 * Math.PI * 2 + rand(-.08, .08), d = rand(19000, 24000);
-  addMountain(Math.sin(a) * d, Math.cos(a) * d - 6000, rand(2500, 4500), rand(1600, 3600));
+function fbm2(x, z, o) { let v = 0, a = .5, f = 1; for (let i = 0; i < o; i++) { v += a * vnoise(x * f + i * 7.1, z * f - i * 3.3); f *= 2.03; a *= .5; } return v / (1 - Math.pow(.5, o)); }
+function ridged(x, z, o) { let v = 0, a = .5, f = 1, w = 1, s = 0; for (let i = 0; i < o; i++) { let n = 1 - Math.abs(vnoise(x * f + i * 5.3, z * f + i * 2.9) * 2 - 1); n *= n * w; w = clamp(n * 1.8, 0, 1); v += n * a; s += a; f *= 2.1; a *= .5; } return v / s; }
+const WATER_Y = -4;
+const PEAKS = [{ x: -7000, z: -9000, r: 2200, h: 1300 }, { x: 6500, z: -15500, r: 2400, h: 1550 }, { x: -5200, z: 2800, r: 1800, h: 850 }, { x: 8200, z: -4200, r: 2000, h: 1100 }, { x: -9500, z: -18500, r: 2600, h: 1700 }];
+const FWD_SITES = [[-1500, -6500], [1600, -7000], [300, -7800]];
+const riverZ = x => -4300 + 700 * Math.sin(x / 3100) + 300 * Math.sin(x / 1300 + 1);
+function flatMask(x, z) { // 0 = 기지(완전 평탄) … 1 = 자연 지형
+  const ax = Math.max(0, -320 - x, x - 720), az = Math.max(0, -2100 - z, z - 2500);
+  let f = Math.min(sstep(0, 1600, Math.hypot(ax, az)), sstep(1500, 3200, Math.hypot(x, z - BASE_Z)));
+  for (const [sx, sz] of FWD_SITES) f = Math.min(f, sstep(250, 900, Math.hypot(x - sx, z - sz)));
+  return f;
 }
-addMountain(-7000, -9000, 1800, 1300); addMountain(6500, -15500, 2000, 1500);
-addMountain(-5000, 2500, 1500, 900); addMountain(8000, -4000, 1600, 1100);
-function terrainHeight(x, z) {
-  let h = 0;
-  for (const m of mountains) { const d = Math.hypot(x - m.x, z - m.z); if (d < m.r) h = Math.max(h, m.h * (1 - d / m.r)); }
+function rawHeight(x, z) {
+  let h = fbm2(x / 7000 + 11.3, z / 7000 - 4.1, 4) * 340 - 45 + (fbm2(x / 1700, z / 1700, 3) - .5) * 70;
+  const ring = sstep(10500, 19500, Math.hypot(x, (z + 6000) * .85));
+  h += ridged(x / 8500 + 3.7, z / 8500 + 1.3, 5) * 3600 * ring;
+  for (const p of PEAKS) { const d2 = ((x - p.x) ** 2 + (z - p.z) ** 2) / (p.r * p.r); if (d2 < 6) h += p.h * Math.exp(-d2 * 1.4) * (.7 + .6 * ridged(x / 2200 + p.x * .001, z / 2200, 3)); }
+  const fm = flatMask(x, z);
+  h = (h + (Math.max(h, 3) - h) * (1 - sstep(.85, 1, fm))) * fm;   // 평탄화 경사면에는 물웅덩이가 생기지 않게
+  const dr = Math.abs(z - riverZ(x));   // 강과 범람원
+  h = h * (.2 + .8 * sstep(120, 1000, dr));
+  if (dr < 240) h = Math.min(h, -14 + (h + 14) * sstep(40, 240, dr));
   return h;
 }
-
-// 나무
+const TER = {
+  inn: { x0: -13200, z0: -24000, nx: 176, nz: 200, s: 150, h: null },
+  out: { x0: -35400, z0: -35400, nx: 118, nz: 118, s: 600, h: null }
+};
+function gridH(G, x, z) {
+  const fx = clamp((x - G.x0) / G.s, 0, G.nx - 1e-6), fz = clamp((z - G.z0) / G.s, 0, G.nz - 1e-6), i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j, Wd = G.nx + 1, k = j * Wd + i;
+  const a = G.h[k], b = G.h[k + 1], c = G.h[k + Wd], d = G.h[k + Wd + 1];
+  return u + v <= 1 ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1 - u) + (b - d) * (1 - v);
+}
+function groundHeight(x, z) { const I = TER.inn; return (x > I.x0 && x < I.x0 + I.nx * I.s && z > I.z0 && z < I.z0 + I.nz * I.s) ? gridH(I, x, z) : gridH(TER.out, x, z); }
+function terrainHeight(x, z) { return Math.max(groundHeight(x, z), WATER_Y); }
 {
-  const n = 1400;
-  const tree = new THREE.InstancedMesh(new THREE.ConeGeometry(5, 16, 6), new THREE.MeshLambertMaterial({ color: 0x2f5426 }), n);
-  const m = new THREE.Matrix4(); let k = 0;
-  while (k < n) {
-    const x = rand(-9000, 9000), z = rand(-17000, 4000);
-    if (x > -260 && x < 680 && z < RW_Z0 + 1000 && z > RW_Z1 - 400) continue;
-    if (Math.hypot(x, z - BASE_Z) < 1600) continue;
-    const s = rand(.7, 1.6);
-    m.makeScale(s, s, s); m.setPosition(x, 8 * s, z); tree.setMatrixAt(k++, m);
+  for (const key of ['out', 'inn']) {
+    const G = TER[key], Wd = G.nx + 1; G.h = new Float32Array(Wd * (G.nz + 1));
+    for (let j = 0; j <= G.nz; j++) for (let i = 0; i <= G.nx; i++) {
+      const x = G.x0 + i * G.s, z = G.z0 + j * G.s;
+      G.h[j * Wd + i] = (key === 'inn' && (i === 0 || j === 0 || i === G.nx || j === G.nz)) ? gridH(TER.out, x, z) : rawHeight(x, z);   // 경계는 바깥 격자와 일치 (틈 방지)
+    }
   }
-  tree.castShadow = true; scene.add(tree);
+}
+const rockTex = canvasTex(256, 256, (g, w) => {
+  g.fillStyle = '#7c7568'; g.fillRect(0, 0, w, w);
+  for (let i = 0; i < 2600; i++) { const v = rand(80, 170) | 0; g.fillStyle = `rgba(${v},${v - 6},${v - 14},.5)`; g.fillRect(rand(0, w), rand(0, w), rand(2, 7), rand(2, 5)); }
+  g.strokeStyle = 'rgba(40,36,30,.45)'; g.lineWidth = 1.5;
+  for (let i = 0; i < 26; i++) { g.beginPath(); let x = rand(0, w), y = rand(0, w); g.moveTo(x, y); for (let k = 0; k < 5; k++) { x += rand(-25, 25); y += rand(5, 25); g.lineTo(x, y); } g.stroke(); }
+});
+rockTex.wrapS = rockTex.wrapT = THREE.RepeatWrapping; rockTex.anisotropy = 4;
+groundTex.repeat.set(1, 1);
+const terrainMat = new THREE.MeshLambertMaterial({ map: groundTex, vertexColors: true });
+terrainMat.onBeforeCompile = sh => {
+  sh.uniforms.rockMap = { value: rockTex };
+  sh.vertexShader = 'attribute vec3 aux;\nvarying vec3 vAux;\n' + sh.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n  vAux = aux;');
+  sh.fragmentShader = 'uniform sampler2D rockMap;\nvarying vec3 vAux;\n' + sh.fragmentShader
+    .replace('#include <color_fragment>', '')
+    .replace('#include <map_fragment>', `
+#ifdef LOWQ
+  vec3 farm = texture2D(map, vUv).rgb;
+#else
+  vec3 farm = mix(texture2D(map, vUv).rgb, texture2D(map, vUv * 0.29 + vec2(0.37, 0.11)).rgb, 0.45);
+#endif
+  farm = mix(farm, vec3(dot(farm, vec3(0.333))), 0.22) * vec3(0.86, 0.88, 0.8);
+#ifdef LOWQ
+  vec3 rock = vec3(0.45, 0.42, 0.38); float rn = 0.9;
+#else
+  vec3 rock = texture2D(rockMap, vUv * 4.0).rgb; float rn = rock.r * 1.9;
+#endif
+  vec3 forest = vec3(0.16, 0.25, 0.12) * (0.7 + 0.55 * rn);
+  vec3 sand = vec3(0.62, 0.57, 0.43) * (0.85 + 0.3 * rn);
+  vec3 snow = vec3(0.93, 0.95, 0.98) * (0.94 + 0.06 * rn);
+  vec3 grd = mix(mix(farm, forest, vAux.x), sand, vAux.z);
+  diffuseColor.rgb *= (grd * vColor.r + rock * vColor.g + snow * vColor.b) * vAux.y;`);
+};
+terrainMat.customProgramCacheKey = () => 'terrain' + (terrainMat.defines && terrainMat.defines.LOWQ ? 'L' : 'H');
+function buildTerrainMesh(G, skip) {
+  const Wd = G.nx + 1, n = Wd * (G.nz + 1), pos = new Float32Array(n * 3), uv = new Float32Array(n * 2), idx = [];
+  for (let j = 0; j <= G.nz; j++) for (let i = 0; i <= G.nx; i++) {
+    const k = j * Wd + i, x = G.x0 + i * G.s, z = G.z0 + j * G.s;
+    pos[k * 3] = x; pos[k * 3 + 1] = G.h[k]; pos[k * 3 + 2] = z; uv[k * 2] = x / 636; uv[k * 2 + 1] = z / 636;
+  }
+  for (let j = 0; j < G.nz; j++) for (let i = 0; i < G.nx; i++) {
+    if (skip && skip(G.x0 + (i + .5) * G.s, G.z0 + (j + .5) * G.s)) continue;
+    const a = j * Wd + i, b = a + 1, c = a + Wd, d = c + 1;
+    idx.push(a, c, b, c, d, b);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(n > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
+  geo.computeVertexNormals();
+  const nor = geo.attributes.normal.array, col = new Float32Array(n * 3), aux = new Float32Array(n * 3);
+  for (let k = 0; k < n; k++) {
+    const x = pos[k * 3], h = pos[k * 3 + 1], z = pos[k * 3 + 2], slope = 1 - nor[k * 3 + 1];
+    const sn = sstep(1650, 2150, h + (vnoise(x / 700, z / 700) - .5) * 500) * (1 - .7 * sstep(.45, .7, slope));
+    const rk = clamp(sstep(.16, .38, slope) + sstep(1100, 1800, h) * .5, 0, 1) * (1 - sn);
+    col[k * 3] = clamp(1 - rk - sn, 0, 1); col[k * 3 + 1] = rk; col[k * 3 + 2] = sn;
+    const fm = flatMask(x, z);
+    aux[k * 3] = sstep(.5, .64, fbm2(x / 2600 + 9, z / 2600 - 3, 3)) * (1 - sstep(900, 1500, h)) * sstep(.6, .95, fm) * (h > 1 ? 1 : 0) * .9;
+    aux[k * 3 + 1] = .8 + .4 * fbm2(x / 4200 + 5, z / 4200 - 2, 3);
+    aux[k * 3 + 2] = sstep(3, -3, h);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.setAttribute('aux', new THREE.BufferAttribute(aux, 3));
+  const m = new THREE.Mesh(geo, terrainMat); m.receiveShadow = true; scene.add(m); return m;
+}
+{
+  const I = TER.inn;
+  buildTerrainMesh(I);
+  buildTerrainMesh(TER.out, (x, z) => x > I.x0 && x < I.x0 + I.nx * I.s && z > I.z0 && z < I.z0 + I.nz * I.s);
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(70400, 70400).rotateX(-Math.PI / 2), new THREE.MeshPhongMaterial({ color: 0x2b5874, specular: 0x9db6c8, shininess: 110 }));
+  water.position.y = WATER_Y; water.renderOrder = 1; scene.add(water);
+}
+// 나무 (침엽수·활엽수, 숲 지대에 밀집) 와 마을
+{
+  const I = TER.inn, M4 = new THREE.Matrix4(), Q4 = new Q(), S4 = new V3(), P4 = new V3(), C4 = new THREE.Color();
+  const slopeAt = (x, z) => { const h = groundHeight(x, z); return Math.hypot(groundHeight(x + 30, z) - h, groundHeight(x, z + 30) - h) / 30; };
+  const cg = new THREE.ConeGeometry(1, 1, 7); cg.translate(0, .5, 0);
+  const dg = new THREE.IcosahedronGeometry(1, 0); dg.translate(0, 1, 0);
+  const NC = 2400, ND = 2000;
+  const con = new THREE.InstancedMesh(cg, new THREE.MeshLambertMaterial({ color: 0xffffff }), NC), dec = new THREE.InstancedMesh(dg, new THREE.MeshLambertMaterial({ color: 0xffffff }), ND);
+  let kc = 0, kd = 0, tries = 0;
+  while ((kc < NC || kd < ND) && tries++ < 200000) {
+    const x = rand(I.x0 + 200, I.x0 + I.nx * I.s - 200), z = rand(I.z0 + 200, I.z0 + I.nz * I.s - 200), h = groundHeight(x, z);
+    if (h < 2 || h > 1500 || flatMask(x, z) < .9 || slopeAt(x, z) > .55) continue;
+    const fw = sstep(.5, .64, fbm2(x / 2600 + 9, z / 2600 - 3, 3));
+    if (Math.random() > .06 + .94 * fw) continue;
+    const conifer = h > 500 || Math.random() < .45;
+    Q4.setFromAxisAngle(UP, rand(0, 6.28));
+    if (conifer && kc < NC) { const s = rand(9, 20); S4.set(s * .32, s, s * .32); M4.compose(P4.set(x, h - .5, z), Q4, S4); con.setMatrixAt(kc, M4); con.setColorAt(kc++, C4.setRGB(rand(.15, .22), rand(.28, .38), rand(.14, .2))); }
+    else if (!conifer && kd < ND) { const s = rand(4, 8); S4.set(s, s * rand(.8, 1.1), s); M4.compose(P4.set(x, h - .5, z), Q4, S4); dec.setMatrixAt(kd, M4); dec.setColorAt(kd++, C4.setRGB(rand(.22, .34), rand(.36, .48), rand(.14, .22))); }
+  }
+  con.count = kc; dec.count = kd;
+  for (const t of [con, dec]) { t.castShadow = true; t.receiveShadow = true; scene.add(t); }
+  TREES.push(con, dec);
+  // 마을: 흰 벽 + 붉은/회색 지붕 집 무리
+  const NH = 420, body = new THREE.BoxGeometry(1, 1, 1).translate(0, .5, 0);
+  const rs = new THREE.Shape(); rs.moveTo(-.55, 0); rs.lineTo(.55, 0); rs.lineTo(0, .5); rs.lineTo(-.55, 0);
+  const roofG = new THREE.ExtrudeGeometry(rs, { depth: 1.08, bevelEnabled: false }).translate(0, 0, -.54);
+  const houses = new THREE.InstancedMesh(body, new THREE.MeshLambertMaterial({ color: 0xffffff }), NH), roofs = new THREE.InstancedMesh(roofG, new THREE.MeshLambertMaterial({ color: 0xffffff }), NH);
+  let kh = 0;
+  for (let v = 0; v < 60 && kh < NH; v++) {
+    const vx = rand(I.x0 + 1500, I.x0 + I.nx * I.s - 1500), vz = rand(I.z0 + 1500, I.z0 + I.nz * I.s - 1500), vh = groundHeight(vx, vz);
+    if (vh < 3 || vh > 300 || flatMask(vx, vz) < .97 || slopeAt(vx, vz) > .12 || Math.abs(vz - riverZ(vx)) < 300) continue;
+    const n = (rand(7, 22)) | 0, ang = rand(0, 3.14);
+    for (let i = 0; i < n && kh < NH; i++) {
+      const r = rand(20, 260), a = rand(0, 6.28), x = vx + Math.cos(a) * r, z = vz + Math.sin(a) * r, h = groundHeight(x, z);
+      if (h < 2 || slopeAt(x, z) > .2) continue;
+      const w = rand(8, 14), d = rand(9, 16), hh = rand(5, 8), yaw = ang + (Math.random() < .5 ? 0 : Math.PI / 2) + rand(-.15, .15);
+      Q4.setFromAxisAngle(UP, yaw);
+      M4.compose(P4.set(x, h - .8, z), Q4, S4.set(w, hh + .8, d)); houses.setMatrixAt(kh, M4); houses.setColorAt(kh, C4.setRGB(...[[.9, .88, .82], [.85, .8, .72], [.78, .76, .72]][(Math.random() * 3) | 0]));
+      M4.compose(P4.set(x, h + hh, z), Q4, S4.set(w * 1.05, rand(5, 7), d)); roofs.setMatrixAt(kh, M4); roofs.setColorAt(kh, C4.setRGB(...[[.55, .22, .16], [.36, .37, .4], [.48, .3, .2]][(Math.random() * 3) | 0])); kh++;
+    }
+  }
+  houses.count = roofs.count = kh;
+  for (const t of [houses, roofs]) { t.castShadow = true; t.receiveShadow = true; scene.add(t); }
 }
 // 적운: 구름마다 여러 개의 빌보드 퍼프(인스턴스 1회 드로우), 태양 방향 음영, 뒤에서 앞으로 정렬
 const CLOUD_TEX = canvasTex(512, 512, (G) => {
@@ -778,7 +904,7 @@ function updateAudio(dt) {
   }
   // 경고음: 지면 접근(PULL UP), 실속 혼, 마스터 경고
   SND.pullT -= dt; SND.stallT -= dt; SND.cautT -= dt;
-  if (air && P.pos.y < 250 && P.vel.y < -25 && SND.pullT <= 0) { SND.pullT = .7; tone({ f: 500, f2: 1150, dur: .32, g: .05, type: 'square', bus: 'ck' }); }
+  if (air && (P.agl ?? P.pos.y) < 250 && P.vel.y < -25 && SND.pullT <= 0) { SND.pullT = .7; tone({ f: 500, f2: 1150, dur: .32, g: .05, type: 'square', bus: 'ck' }); }
   if (stall && SND.stallT <= 0) { SND.stallT = .45; tone({ f: 330, dur: .25, g: .045, type: 'sawtooth', bus: 'ck' }); }
   if (on && P.hp < 35 && SND.cautT <= 0) { SND.cautT = 3; tone({ f: 880, dur: .12, g: .04, type: 'square', bus: 'ck' }); tone({ f: 880, dur: .12, g: .04, type: 'square', bus: 'ck', delay: .2 }); }
   // 고G 항G 호흡
@@ -1314,10 +1440,10 @@ const GSPEC = {
 };
 function addGround(type, x, z) {
   const { g, parts } = buildGround(type);
-  g.position.set(x, 0, z); g.rotation.y = rand(0, 6); scene.add(g);
+  const gy = Math.max(0, groundHeight(x, z)); g.position.set(x, gy, z); g.rotation.y = rand(0, 6); scene.add(g);
   g.traverse(c => { if (c.isMesh) { c.castShadow = !c.userData.pad; c.receiveShadow = true; } });
   const sp = GSPEC[type];
-  const o = { type, mesh: g, parts, pos: new V3(x, type === 'radar' ? 10 : 3, z), hp: sp.hp, alive: true, r: parts.r || sp.r, cd: rand(0, 3), burst: 0, fireT: 0, lockT: 0, smokeT: 0, active: null };
+  const o = { type, mesh: g, parts, pos: new V3(x, gy + (type === 'radar' ? 10 : 3), z), hp: sp.hp, alive: true, r: parts.r || sp.r, cd: rand(0, 3), burst: 0, fireT: 0, lockT: 0, smokeT: 0, active: null };
   grounds.push(o); return o;
 }
 let baseArea = null;
@@ -1688,16 +1814,16 @@ function updatePlayer(dt) {
   // 지면 / 산 충돌
   if (!player.onGround) {
     const th = terrainHeight(player.pos.x, player.pos.z);
-    if (th > 0 && player.pos.y < th + 4) playerDie('산에 충돌했습니다');
-    else if (player.pos.y <= EYE) {
+    if (player.pos.y <= th + EYE) {
       _r.set(1, 0, 0).applyQuaternion(player.quat);
       const onRw = Math.abs(player.pos.x) < 36 && player.pos.z < RW_Z0 + 60 && player.pos.z > RW_Z1 - 60;
       if (player.airborneT < 2.5 && onRw) { player.pos.y = EYE; }
       else if (onRw && player.vel.y > -8 && Math.abs(_r.y) < .3 && _f.y > -.15 && player.speed < 130) {
         player.onGround = true; player.pos.y = EYE; sfxTouchdown(); showMsg('착륙 성공! 추력을 줄여 정지하면 재무장', 3, '#5dff8a'); player.landedT = 0;
-      } else playerDie('지면에 충돌했습니다');
+      } else playerDie(th > 40 ? '산에 충돌했습니다' : th <= WATER_Y + .1 ? '수면에 충돌했습니다' : '지면에 충돌했습니다');
     }
   }
+  player.agl = player.pos.y - terrainHeight(player.pos.x, player.pos.z);
   if (player.pos.y > 13000) { player.pos.y = 13000; }
   if (Math.hypot(player.pos.x, player.pos.z + 6000) > 22000) { oobT -= dt; if (oobT <= 0) { oobT = 3; showMsg('작전 구역 이탈 — 선회하여 복귀하라', 2.5, '#ffcc40'); } }
   player.breakCd -= dt;
@@ -1804,10 +1930,10 @@ function updateGround(g, dt) {
     if (g.burnT > 0) {
       g.burnT -= dt; g.smokeT -= dt; g.fireT -= dt;
       const big = g.type === 'fuel' || g.type === 'bldg';
-      if (g.smokeT <= 0) { g.smokeT = big ? .18 : .25; spawnP(_gp.copy(g.pos).setY(4), _pv.set(rand(-2, 2), rand(10, 16), rand(-2, 2)), 7, big ? 14 : 10, big ? 80 : 60, 0x2b2b2b, .55, false); }
+      if (g.smokeT <= 0) { g.smokeT = big ? .18 : .25; spawnP(_gp.copy(g.pos).setY(g.mesh.position.y + 4), _pv.set(rand(-2, 2), rand(10, 16), rand(-2, 2)), 7, big ? 14 : 10, big ? 80 : 60, 0x2b2b2b, .55, false); }
       if (g.burnT > 18 && g.fireT <= 0 && g.pos.distanceToSquared(player.pos) < 9000 * 9000) {
         g.fireT = .07; const r = g.r * (big ? .5 : .3);
-        spawnP(_gp.set(g.pos.x + rand(-r, r), rand(.5, 2.5), g.pos.z + rand(-r, r)), _pv.set(rand(-1, 1), rand(4, 9), rand(-1, 1)), rand(.5, .9), big ? 4 : 2.5, big ? 10 : 6, Math.random() < .5 ? 0xff7a20 : 0xffb040, .9, true, 0, 1);
+        spawnP(_gp.set(g.pos.x + rand(-r, r), g.mesh.position.y + rand(.5, 2.5), g.pos.z + rand(-r, r)), _pv.set(rand(-1, 1), rand(4, 9), rand(-1, 1)), rand(.5, .9), big ? 4 : 2.5, big ? 10 : 6, Math.random() < .5 ? 0xff7a20 : 0xffb040, .9, true, 0, 1);
       }
     }
     return;
@@ -1854,7 +1980,7 @@ function updateGround(g, dt) {
       const p = g.parts.launch.getWorldPosition(_tgt).clone();
       const dir = g.parts.barrel.getWorldDirection(_pv).negate().clone();
       g.active = launchMissile('enemy', 'sam', p, dir, 60, player);
-      for (let i = 0; i < 10; i++) spawnP(_gp.copy(g.pos).setY(2), _pv.set(rand(-12, 12), rand(1, 6), rand(-12, 12)), rand(2.5, 4), 4, 16, 0xcac4b4, .6, false, 1.2);
+      for (let i = 0; i < 10; i++) spawnP(_gp.copy(g.pos).setY(g.mesh.position.y + 2), _pv.set(rand(-12, 12), rand(1, 6), rand(-12, 12)), rand(2.5, 4), 4, 16, 0xcac4b4, .6, false, 1.2);
       spawnP(p, _pv.set(0, 0, 0), .3, 3, 9, 0xffd080, 1, true);
       showMsg('지대공 미사일 발사 경보!', 1.8, '#ff6a50');
     }
@@ -2065,7 +2191,7 @@ function drawHUD(dt) {
   // CCIP 폭탄 조준점
   if (!player.onGround && player.ammo.bomb > 0 && player.alive) {
     const p = player.pos.clone(), v = player.vel.clone(); let ok = false;
-    for (let i = 0; i < 600; i++) { v.y -= 9.8 * .05; v.multiplyScalar(1 - .02 * .05); p.addScaledVector(v, .05); if (p.y <= 0) { ok = true; break; } }
+    for (let i = 0; i < 600; i++) { v.y -= 9.8 * .05; v.multiplyScalar(1 - .02 * .05); p.addScaledVector(v, .05); if (p.y <= terrainHeight(p.x, p.z)) { ok = true; break; } }
     if (ok) { proj(p, P); if (P.on && Math.abs(P.x - cx) < W * .45 && Math.abs(P.y - cy) < H * .45) {
       g.strokeStyle = HUDC; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(cx, cy + 10); g.lineTo(P.x, P.y - 12); g.stroke(); g.setLineDash([]);
       g.beginPath(); g.arc(P.x, P.y, 12, 0, 7); g.stroke(); g.fillStyle = HUDC; g.fillRect(P.x - 1.5, P.y - 1.5, 3, 3);
@@ -2160,7 +2286,7 @@ function drawHUD(dt) {
     for (const a of incomingDirs) { g.beginPath(); g.arc(cx, cy, S * .13, a - .18, a + .18); g.stroke(); }
     g.lineWidth = 1.5;
   } else if (samLock && blink) { txt('SAM LOCK', cx, cy + S * .1, 16, '#ffb040', 'center'); }
-  if (player.pos.y < 250 && !player.onGround && player.vel.y < -25 && blink) txt('PULL UP', cx, cy - S * .14, 20, WARN, 'center');
+  if ((player.agl ?? player.pos.y) < 250 && !player.onGround && player.vel.y < -25 && blink) txt('PULL UP', cx, cy - S * .14, 20, WARN, 'center');
   if (player.breakT > 0) txt('BREAK', cx, cy - S * .2, 16, '#ffcc40', 'center');
 
   g.restore();   // HUD 표시 영역 클리핑 끝
@@ -2374,7 +2500,7 @@ function updateCockpit(dt) {
       const parts2 = t.split(' '); parts2.forEach((p, k) => g.fillText(p, i * cw + cw / 2, c.h / 2 + (k - (parts2.length - 1) / 2) * 13)); });
     c.t.needsUpdate = true; };
   const stall = !player.onGround && player.speed < 58;
-  lights(CP.wL, [['MASTER CAUTION', (player.hp < 50 || stall) && blink, '#ffb020'], ['WARN', player.hp < 25 || (player.pos.y < 250 && !player.onGround && player.vel.y < -25), '#ff3a2a'], ['STALL', stall, '#ffb020']]);
+  lights(CP.wL, [['MASTER CAUTION', (player.hp < 50 || stall) && blink, '#ffb020'], ['WARN', player.hp < 25 || ((player.agl ?? player.pos.y) < 250 && !player.onGround && player.vel.y < -25), '#ff3a2a'], ['STALL', stall, '#ffb020']]);
   lights(CP.wR, [['MSL', incoming.length > 0 && blink, '#ff3a2a'], ['SAM', samLock, '#ffb020'], ['LOCK', !!(airLk || gndLk), '#40ff70'], ['SHOOT', !!airLk && blink, '#40ff70']]);
   // 엔진 계기 / 예비 계기
   { const c = CP.gL, g = c.g; g.fillStyle = '#25292d'; g.fillRect(0, 0, c.w, c.h); const t = player.throttle;
@@ -2672,11 +2798,34 @@ function updateAirbase(dt) {
   if (c.y < 1500 && (AB.shF % 2 === 0 || AB.shF < 3)) renderer.shadowMap.needsUpdate = true;
 }
 
+// ---------------- 그래픽 품질 자동 조정 (느린 기기에서 해상도·그림자·나무를 단계적으로 줄임) ----------------
+let QUALITY = 2, qWarm = 0, qT = 0, qAcc = 0, qN = 0;
+function qualityTick(rawDt) {
+  if (state !== 'play' || QUALITY === 0 || rawDt > .5) { qWarm = 0; return; }
+  qWarm += rawDt; if (qWarm < 3) return;          // 시작 직후 셰이더 컴파일 등은 제외
+  qT += rawDt; qAcc += rawDt; qN++;
+  if (qT < 3) return;
+  const avg = qAcc / qN; qT = qAcc = qN = 0;
+  if (avg > .03) setQuality(QUALITY - 1);
+}
+function setQuality(q) {
+  QUALITY = q;
+  if (q === 1) { DPR_CAP = 1.25; resize(); }
+  if (q === 0) {
+    DPR_CAP = 1; resize(); sun.castShadow = false;
+    for (const t of TREES) t.count = Math.floor(t.count / 2);
+    terrainMat.defines = { LOWQ: 1 }; terrainMat.needsUpdate = true;
+    for (let i = 0; i < cloudPuffs.length; i += 3) cloudPuffs[i].s *= .0;   // 구름 퍼프 1/3 생략
+  }
+  showMsg('그래픽 품질 자동 조정: ' + ['낮음', '중간', '높음'][q], 2.5, '#9fb4c8');
+}
+
 // ---------------- 메인 루프 ----------------
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame);
-  let dt = Math.min(.05, (now - last) / 1000); last = now;
+  const rawDt = (now - last) / 1000; let dt = Math.min(.05, rawDt); last = now;
+  qualityTick(rawDt);
   if (state === 'play') step(dt);
   else if (state === 'menu') { // 메뉴 배경: 활주로 위에서 천천히 회전
     gameTime += dt;
