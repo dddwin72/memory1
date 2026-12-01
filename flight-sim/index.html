@@ -127,7 +127,7 @@ const scene = new THREE.Scene();
 const FOG_COLOR = 0xb4cbe0;
 scene.fog = new THREE.Fog(FOG_COLOR, 2500, 24000);
 renderer.setClearColor(FOG_COLOR);
-const camera = new THREE.PerspectiveCamera(FOV, 1, 0.5, 42000);
+const camera = new THREE.PerspectiveCamera(FOV, 1, 1.0, 42000);
 let W = 0, H = 0, DPR = 1, FPX = 1;
 function resize() {
   W = innerWidth; H = innerHeight; DPR = Math.min(devicePixelRatio || 1, 2);
@@ -560,37 +560,296 @@ let msgs = [], deadTimer = 0, missionDone = false, warnBeepT = 0, lockBeepT = 0,
 const inp = { pitch: 0, roll: 0, yaw: 0 };
 
 // ---------------- 지상 목표 ----------------
-function buildGround(type) {
-  const g = new THREE.Group(); const parts = {};
-  if (type === 'aaa') {
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(4, 4.5, 1.5, 10), mat(0x6c6a4d)); base.position.y = .75; g.add(base);
-    const tur = new THREE.Group(); tur.position.y = 2; g.add(tur);
-    tur.add(new THREE.Mesh(new THREE.BoxGeometry(3, 2, 3), mat(0x7a7552)));
-    const barrel = new THREE.Group(); barrel.position.y = .6; tur.add(barrel);
-    for (const s of [-.6, .6]) { const b = new THREE.Mesh(new THREE.CylinderGeometry(.18, .18, 6, 6), mat(0x333333)); b.rotation.x = Math.PI / 2; b.position.set(s, 0, -3); barrel.add(b); }
-    parts.tur = tur; parts.barrel = barrel;
-  } else if (type === 'sam') {
-    g.add(at(new THREE.Mesh(new THREE.BoxGeometry(4, 2.4, 9), mat(0x5d6644)), 0, 1.6, 0));
-    const tur = new THREE.Group(); tur.position.y = 3; g.add(tur);
-    const rack = new THREE.Group(); tur.add(rack);
-    for (let i = 0; i < 4; i++) { const t = new THREE.Mesh(new THREE.CylinderGeometry(.35, .35, 6, 6), mat(0xd8d8c8)); t.rotation.x = Math.PI / 2; t.position.set((i % 2 - .5) * 1, Math.floor(i / 2) * .8, -1); rack.add(t); }
-    rack.rotation.x = .6; parts.tur = tur; parts.barrel = rack;
-  } else if (type === 'tank') {
-    g.add(at(new THREE.Mesh(new THREE.BoxGeometry(3.6, 1.6, 7), mat(0x55603e)), 0, 1, 0));
-    const tur = new THREE.Group(); tur.position.y = 2.2; g.add(tur);
-    tur.add(new THREE.Mesh(new THREE.BoxGeometry(2.6, 1, 3), mat(0x4c5637)));
-    const b = new THREE.Mesh(new THREE.CylinderGeometry(.15, .15, 4.5, 6), mat(0x333333)); b.rotation.x = Math.PI / 2; b.position.z = -3.5; tur.add(b);
-    parts.tur = tur;
-  } else if (type === 'radar') {
-    g.add(at(new THREE.Mesh(new THREE.CylinderGeometry(1.2, 2.5, 14, 8), mat(0x8a8a80)), 0, 7, 0));
-    const dish = new THREE.Mesh(new THREE.BoxGeometry(12, 4, .6), mat(0xcfcfc4)); dish.position.y = 15; g.add(dish); parts.dish = dish;
-  } else {
-    const w = rand(20, 45), h = rand(8, 18), d = rand(20, 50);
-    g.add(at(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(type === 'fuel' ? 0xb8b2a2 : 0x8e7f6a)), 0, h / 2, 0));
-    if (type !== 'fuel') g.add(at(new THREE.Mesh(new THREE.BoxGeometry(w + 1, 1.2, d + 1), mat(0x5b4a3a)), 0, h + .6, 0));
-    parts.r = Math.max(w, d) / 2;
+// 지상 목표 모델: 공유 지오메트리/재질, 정적 부품은 재질별로 병합(bake)해 드로우콜을 줄인다
+let GND = null;
+function gndAssets() {
+  if (GND) return GND;
+  const tex = (w, h, draw, rx, ry) => { const t = canvasTex(w, h, draw); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx || 1, ry || 1); t.anisotropy = 4; return t; };
+  const camoDraw = (g, w) => {
+    g.fillStyle = '#596142'; g.fillRect(0, 0, w, w); const cs = ['#3b412b', '#7a7850', '#4a5236'];
+    for (let i = 0; i < 30; i++) { g.fillStyle = cs[i % 3]; g.beginPath(); const x = rand(0, w), y = rand(0, w); g.moveTo(x, y); for (let k = 0; k < 6; k++) g.lineTo(x + rand(-40, 40), y + rand(-30, 30)); g.closePath(); g.fill(); }
+    g.fillStyle = 'rgba(20,20,10,.25)'; for (let i = 0; i < 300; i++) g.fillRect(rand(0, w), rand(0, w), 2, 2);
+  };
+  const noise = (g, w, h, a, c1, c2, n) => { g.globalAlpha = a; for (let i = 0; i < n; i++) { g.fillStyle = Math.random() < .5 ? c1 : c2; g.fillRect(rand(0, w), rand(0, h), 2, 2); } g.globalAlpha = 1; };
+  const T = {
+    camo: tex(256, 256, camoDraw), camoX: tex(256, 256, camoDraw, .22, .22),
+    sand: tex(128, 64, (g, w, h) => {
+      g.fillStyle = '#857350'; g.fillRect(0, 0, w, h);
+      for (let r = 0; r < 4; r++) for (let c = -1; c < 5; c++) { g.fillStyle = ['#b09c70', '#a48f63', '#bba77a'][(r + c + 3) % 3]; g.beginPath(); g.ellipse(c * 32 + (r % 2) * 16 + 16, r * 16 + 8, 15, 7, 0, 0, 7); g.fill(); g.strokeStyle = 'rgba(60,50,30,.5)'; g.stroke(); }
+    }, 1, 2),
+    concrete: tex(256, 256, (g, w) => {
+      g.fillStyle = '#9c9a92'; g.fillRect(0, 0, w, w); noise(g, w, w, .2, '#6e6c66', '#c4c2ba', 3000);
+      g.strokeStyle = 'rgba(60,60,55,.5)'; g.lineWidth = 2; for (let i = 0; i <= 4; i++) { g.beginPath(); g.moveTo(i * 64, 0); g.lineTo(i * 64, w); g.moveTo(0, i * 64); g.lineTo(w, i * 64); g.stroke(); }
+      g.fillStyle = 'rgba(40,35,30,.18)'; for (let i = 0; i < 6; i++) { g.beginPath(); g.arc(rand(0, w), rand(0, w), rand(10, 30), 0, 7); g.fill(); }
+    }),
+    wall: tex(256, 128, (g, w, h) => {
+      g.fillStyle = '#b3a88f'; g.fillRect(0, 0, w, h); noise(g, w, h, .15, '#7d7462', '#d6ccb4', 1500);
+      for (let r = 0; r < 2; r++) for (let c = 0; c < 8; c++) { g.fillStyle = '#2b3138'; g.fillRect(8 + c * 31, 18 + r * 56, 16, 22); g.fillStyle = 'rgba(150,170,190,.35)'; g.fillRect(8 + c * 31, 18 + r * 56, 16, 6); }
+      g.fillStyle = 'rgba(60,50,40,.35)'; g.fillRect(0, h - 6, w, 6);
+    }),
+    roof: tex(128, 128, (g, w) => {
+      g.fillStyle = '#6b6f70'; g.fillRect(0, 0, w, w);
+      for (let x = 0; x < w; x += 8) { g.fillStyle = 'rgba(255,255,255,.12)'; g.fillRect(x, 0, 3, w); g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(x + 4, 0, 2, w); }
+      g.fillStyle = 'rgba(120,60,30,.25)'; for (let i = 0; i < 8; i++) g.fillRect(rand(0, w), rand(0, w), rand(4, 20), rand(10, 40));
+    }, 6, 6),
+    hangar: tex(128, 128, (g, w) => {
+      g.fillStyle = '#7d8280'; g.fillRect(0, 0, w, w);
+      for (let y = 0; y < w; y += 8) { g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(0, y, w, 3); g.fillStyle = 'rgba(0,0,0,.2)'; g.fillRect(0, y + 4, w, 2); }
+      g.fillStyle = 'rgba(110,70,40,.22)'; for (let i = 0; i < 10; i++) g.fillRect(rand(0, w), rand(0, w), rand(10, 40), rand(3, 8));
+    }, 1, 12),
+    track: tex(64, 16, (g, w, h) => { g.fillStyle = '#2a2a26'; g.fillRect(0, 0, w, h); g.fillStyle = '#4a4a42'; for (let x = 0; x < w; x += 8) g.fillRect(x, 0, 4, h); }, 8, 1),
+    tank: tex(128, 128, (g, w) => {
+      g.fillStyle = '#c9cac4'; g.fillRect(0, 0, w, w); g.fillStyle = 'rgba(90,70,50,.35)';
+      for (let i = 0; i < 14; i++) g.fillRect(rand(0, w), rand(0, w * .5), rand(2, 5), rand(20, 60));
+      g.strokeStyle = 'rgba(80,80,80,.5)'; g.beginPath(); g.moveTo(0, w * .3); g.lineTo(w, w * .3); g.moveTo(0, w * .65); g.lineTo(w, w * .65); g.stroke();
+    }, 3, 1),
+    grid: tex(64, 64, (g, w) => { g.clearRect(0, 0, w, w); g.strokeStyle = '#d4d6cc'; g.lineWidth = 4; for (let i = 0; i <= w; i += 16) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, w); g.moveTo(0, i); g.lineTo(w, i); g.stroke(); } }, 5, 5),
+    dish: tex(64, 64, (g, w) => { g.fillStyle = '#c3c6bd'; g.fillRect(0, 0, w, w); g.strokeStyle = '#8d9188'; g.lineWidth = 2; for (let i = 0; i <= w; i += 16) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, w); g.moveTo(0, i); g.lineTo(w, i); g.stroke(); } }, 4, 4),
+    panel: tex(64, 64, (g, w) => { g.fillStyle = '#8a8f7c'; g.fillRect(0, 0, w, w); g.strokeStyle = '#5a5e50'; for (let i = 0; i <= w; i += 8) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, w); g.moveTo(0, i); g.lineTo(w, i); g.stroke(); } }, 2, 1)
+  };
+  const L = o => new THREE.MeshLambertMaterial(o);
+  const M = {
+    camo: L({ map: T.camo }), camoX: L({ map: T.camoX }), olive: L({ color: 0x4e5536 }), dark: L({ color: 0x262622 }), steel: L({ color: 0x45484a }),
+    rubber: L({ color: 0x1b1b19 }), track: L({ map: T.track }), sand: L({ map: T.sand }), concrete: L({ map: T.concrete }),
+    concreteF: L({ map: T.concrete, flatShading: true }), wall: L({ map: T.wall }), roof: L({ map: T.roof }), hangar: L({ map: T.hangar, side: THREE.DoubleSide }),
+    door: L({ color: 0x353a3d }), glass: new THREE.MeshPhongMaterial({ color: 0x1f2a33, shininess: 80, specular: 0x8899aa }),
+    grid: L({ map: T.dish, side: THREE.DoubleSide }),
+    pad: L({ map: T.concrete, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }), panel: L({ map: T.panel }), white: L({ color: 0xe4e4de }),
+    whiteF: L({ color: 0xe8e8e2, flatShading: true }), tank: L({ map: T.tank }), canister: L({ color: 0x66704a }), dirt: L({ color: 0x6f6046, flatShading: true }),
+    earth: L({ color: 0x56633a })
+  };
+  const G = {
+    box: new THREE.BoxGeometry(1, 1, 1), cyl: new THREE.CylinderGeometry(1, 1, 1, 18), cyl8: new THREE.CylinderGeometry(1, 1, 1, 8),
+    wheel: new THREE.CylinderGeometry(.5, .5, 1, 14).rotateZ(Math.PI / 2), barrelZ: new THREE.CylinderGeometry(1, 1, 1, 10).rotateX(Math.PI / 2),
+    bag: new THREE.CylinderGeometry(.5, .5, 1, 8).rotateZ(Math.PI / 2)
+  };
+  const side = (pts, depth) => { // 측면 단면 [z, y]를 x 방향 폭 depth로 돌출
+    const s = new THREE.Shape(); pts.forEach((p, i) => i ? s.lineTo(p[0], p[1]) : s.moveTo(p[0], p[1]));
+    const geo = new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: true, bevelThickness: .05, bevelSize: .05, bevelSegments: 1 });
+    geo.rotateY(-Math.PI / 2); geo.translate(depth / 2, 0, 0); return geo;
+  };
+  const top = (pts, th) => { // 평면 [x, z]를 높이 th로 세움 (바닥 y=0)
+    const s = new THREE.Shape(); pts.forEach((p, i) => i ? s.lineTo(p[0], p[1]) : s.moveTo(p[0], p[1]));
+    const geo = new THREE.ExtrudeGeometry(s, { depth: th, bevelEnabled: true, bevelThickness: .06, bevelSize: .08, bevelSegments: 1 });
+    geo.rotateX(Math.PI / 2); geo.translate(0, th, 0); return geo;
+  };
+  const dishG = new THREE.SphereGeometry(5, 24, 6, 0, Math.PI * 2, 0, .62); dishG.translate(0, -5, 0); dishG.rotateX(Math.PI / 2); dishG.scale(1.6, .75, 1);
+  const prism = (() => { const s = new THREE.Shape(); s.moveTo(-.5, 0); s.lineTo(.5, 0); s.lineTo(0, 1); s.lineTo(-.5, 0); const g = new THREE.ExtrudeGeometry(s, { depth: 1, bevelEnabled: false }); g.translate(0, 0, -.5); return g; })();
+  GND = { M, G,
+    cab: side([[-5.0, 1.2], [-5.0, 2.5], [-4.4, 3.2], [-2.9, 3.2], [-2.9, 1.2]], 2.5),
+    hull: side([[-3.75, .55], [-3.15, 1.45], [-2.3, 1.72], [3.35, 1.72], [3.7, 1.45], [3.55, .55]], 2.3),
+    turret: top([[-1.0, -2.0], [1.0, -2.0], [1.7, -.6], [1.6, 1.5], [-1.6, 1.5], [-1.7, -.6]], .78),
+    dishG, smallDish: new THREE.SphereGeometry(1.2, 14, 4, 0, Math.PI * 2, 0, .7).rotateX(Math.PI / 2.4),
+    tower: new THREE.CylinderGeometry(.8, 1.35, 7.2, 12), ico: new THREE.IcosahedronGeometry(1, 1),
+    arch: new THREE.CylinderGeometry(1, 1, 1, 24, 1, true, -Math.PI / 2, Math.PI).rotateX(-Math.PI / 2),
+    halfDisc: new THREE.CircleGeometry(1, 24, 0, Math.PI), prism,
+    frustum: new THREE.CylinderGeometry(.707 * .72, .707, 1, 4, 1).rotateY(Math.PI / 4),
+    dome: new THREE.SphereGeometry(1, 20, 6, 0, Math.PI * 2, 0, Math.PI / 2),
+    berm: new THREE.TorusGeometry(15.8, 1.9, 6, 36).rotateX(Math.PI / 2).scale(1, .6, 1),
+    revet: new THREE.TorusGeometry(8.2, 1.6, 6, 24, Math.PI * 1.45).rotateX(Math.PI / 2).rotateY(Math.PI * .28).scale(1, .75, 1),
+    pipeX: new THREE.CylinderGeometry(1, 1, 1, 8).rotateZ(Math.PI / 2)
+  };
+  return GND;
+}
+function pt(parent, geo, m, sx, sy, sz, x, y, z, ry, rx, rz) {
+  const o = new THREE.Mesh(geo, m); o.scale.set(sx, sy, sz); o.position.set(x, y, z);
+  o.rotation.set(rx || 0, ry || 0, rz || 0); parent.add(o); return o;
+}
+function grp(parent, name, x, y, z) { const o = new THREE.Group(); if (name) o.name = name; o.position.set(x, y, z); parent.add(o); return o; }
+function mergeGeos(list) {
+  let total = 0; const gs = [];
+  for (const [geo, m] of list) { const g2 = geo.index ? geo.toNonIndexed() : geo.clone(); g2.applyMatrix4(m); gs.push(g2); total += g2.attributes.position.count; }
+  const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3), uv = new Float32Array(total * 2); let o = 0;
+  for (const g2 of gs) {
+    const n = g2.attributes.position.count; pos.set(g2.attributes.position.array, o * 3);
+    if (g2.attributes.normal) nor.set(g2.attributes.normal.array, o * 3);
+    if (g2.attributes.uv) uv.set(g2.attributes.uv.array, o * 2);
+    o += n; g2.dispose();
   }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3)); out.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  out.computeBoundingSphere(); return out;
+}
+function bake(node) {
+  const buckets = new Map();
+  for (const c of [...node.children]) {
+    if (c.isMesh) {
+      c.updateMatrix(); const k = c.material.uuid + (c.userData.pad ? 'p' : '');
+      if (!buckets.has(k)) buckets.set(k, { mat: c.material, pad: c.userData.pad, list: [] });
+      buckets.get(k).list.push([c.geometry, c.matrix.clone()]); node.remove(c);
+    } else bake(c);
+  }
+  for (const b of buckets.values()) { const m = new THREE.Mesh(mergeGeos(b.list), b.mat); if (b.pad) m.userData.pad = true; node.add(m); }
+}
+const GBUILD = {
+  aaa(A) { // 쌍열 대공포 + 모래주머니 방벽
+    const { G, M } = A, g = new THREE.Group();
+    pt(g, G.cyl, M.pad, 6.4, .24, 6.4, 0, .12, 0).userData.pad = true;
+    for (let L2 = 0; L2 < 2; L2++) for (let i = 0; i < 18; i++) {
+      const a = (i + L2 * .5) / 18 * Math.PI * 2; if (a < .55) continue;   // 입구
+      pt(g, G.bag, M.sand, 2.15, .56, .95, Math.sin(a) * 5.6, .36 + L2 * .5, Math.cos(a) * 5.6, a);
+    }
+    [[-3.1, 2.3, .3], [-2.4, 3.2, 1.2], [3.3, 1.9, 2.2], [3.0, -2.6, .7]].forEach(([x, z, r]) => pt(g, G.box, M.olive, .95, .45, .55, x, .47, z, r));
+    pt(g, G.cyl8, M.steel, .55, .9, .55, 0, .7, 0);
+    const tur = grp(g, 'tur', 0, 1.15, 0);
+    pt(tur, G.cyl, M.olive, 1.35, .14, 1.35, 0, 0, 0);
+    pt(tur, G.box, M.camo, 1.3, .14, 1.0, 0, .12, .95);
+    pt(tur, G.box, M.dark, .45, .55, .1, 0, .45, 1.4);
+    for (const s of [-1, 1]) pt(tur, G.box, M.camo, .08, 1.05, 1.55, s * .95, .62, -.15);
+    const bar = grp(tur, 'barrel', 0, .95, 0);
+    pt(bar, G.box, M.camo, .85, .5, 1.7, 0, 0, -.2);
+    pt(bar, G.box, M.dark, .22, .22, .32, 0, .38, .15);
+    for (const s of [-1, 1]) {
+      pt(bar, G.barrelZ, M.steel, .06, .06, 3.8, s * .2, .02, -2.95);
+      pt(bar, G.barrelZ, M.dark, .1, .1, .36, s * .2, .02, -4.85);
+      pt(bar, G.box, M.olive, .32, .44, .62, s * .63, .05, .05);
+    }
+    const mz = new THREE.Object3D(); mz.name = 'muzzle'; mz.position.set(0, .02, -5.1); bar.add(mz);
+    g.userData.r = 6; return g;
+  },
+  sam(A) { // 6륜 발사 차량(4연장 캐니스터) + 탐지 레이더 차량
+    const { G, M } = A, g = new THREE.Group();
+    pt(g, G.box, M.dark, 2.3, .5, 9.6, 0, 1.05, .2);
+    for (const z of [-3.6, 1.6, 3.2]) for (const s of [-1, 1]) { pt(g, G.wheel, M.rubber, .46, 1.24, 1.24, s * 1.15, .62, z); pt(g, G.wheel, M.steel, .48, .55, .55, s * 1.15, .62, z); }
+    pt(g, G.box, M.camo, 2.7, .1, 1.6, 0, 1.36, -3.6); pt(g, G.box, M.camo, 2.7, .1, 3.3, 0, 1.36, 2.4);
+    g.add(new THREE.Mesh(A.cab, M.camoX));
+    pt(g, G.box, M.glass, 2.2, .78, .06, 0, 2.88, -4.73, 0, .71);
+    for (const s of [-1, 1]) pt(g, G.box, M.glass, .06, .6, .95, s * 1.28, 2.7, -3.7);
+    pt(g, G.box, M.camo, 2.5, .55, 5.8, 0, 1.55, 1.9);
+    pt(g, G.box, M.olive, .5, .5, 1.2, 1.0, 2.05, -2.3);
+    const tur = grp(g, 'tur', 0, 1.82, 2.4);
+    pt(tur, G.cyl, M.olive, 1.1, .3, 1.1, 0, .15, 0);
+    pt(tur, G.box, M.camo, 1.9, .5, .9, 0, .5, .6);
+    const rack = grp(tur, 'barrel', 0, .8, 1.0);
+    for (const [x, y] of [[-.36, .36], [.36, .36], [-.36, 1.08], [.36, 1.08]]) { pt(rack, G.box, M.canister, .66, .66, 6.4, x, y, -3.2); pt(rack, G.box, M.white, .58, .58, .06, x, y, -6.42); }
+    pt(rack, G.box, M.dark, 1.5, .1, 6.0, 0, -.05, -3.0);
+    const la = new THREE.Object3D(); la.name = 'launch'; la.position.set(0, .7, -7); rack.add(la);
+    pt(g, A.revet, M.dirt, 1, 1, 1, 0, 0, .5).userData.pad = true;
+    const rv = grp(g, null, 14, 0, -3); rv.rotation.y = .4;
+    pt(rv, G.box, M.dark, 2.2, .45, 6.4, 0, 1.0, 0);
+    for (const z of [-2.2, 2.0]) for (const s of [-1, 1]) pt(rv, G.wheel, M.rubber, .42, 1.1, 1.1, s * 1.1, .55, z);
+    pt(rv, G.box, M.camo, 2.3, 1.8, 1.7, 0, 2.0, -2.3);
+    pt(rv, G.box, M.glass, 2.0, .6, .06, 0, 2.4, -3.17);
+    pt(rv, G.box, M.camo, 2.3, 2.1, 3.6, 0, 2.3, 1.0);
+    pt(rv, G.cyl8, M.steel, .14, 2.0, .14, 0, 4.3, 1.0);
+    const dish = grp(rv, 'dish', 0, 5.3, 1.0);
+    pt(dish, G.box, M.panel, 3.4, 1.9, .14, 0, .1, 0, 0, -.25);
+    pt(dish, G.box, M.steel, 3.5, .14, .3, 0, -.85, .15);
+    g.userData.r = 7; return g;
+  },
+  tank(A) { // 주력 전차
+    const { G, M } = A, g = new THREE.Group();
+    g.add(new THREE.Mesh(A.hull, M.camoX));
+    for (const s of [-1, 1]) {
+      pt(g, G.box, M.track, .62, .95, 7.3, s * 1.5, .5, 0);
+      for (let i = 0; i < 6; i++) pt(g, G.wheel, M.olive, .24, .76, .76, s * 1.82, .45, -2.6 + i * 1.04);
+      pt(g, G.wheel, M.dark, .24, .66, .66, s * 1.8, .74, -3.45); pt(g, G.wheel, M.dark, .24, .66, .66, s * 1.8, .74, 3.45);
+      pt(g, G.box, M.camo, .08, .5, 6.4, s * 1.92, 1.18, .1);
+      pt(g, G.box, M.camo, .66, .06, 7.6, s * 1.5, 1.0, 0);
+    }
+    pt(g, G.box, M.dark, 1.6, .05, 1.5, 0, 1.75, 2.5);
+    pt(g, G.box, M.olive, .55, .12, .55, -.7, 1.77, -2.1);
+    const tur = grp(g, 'tur', 0, 1.72, -.25);
+    tur.add(new THREE.Mesh(A.turret, M.camoX));
+    pt(tur, G.box, M.olive, 2.3, .45, .8, 0, .3, 1.85);
+    pt(tur, G.box, M.camo, 1.0, .62, .55, 0, .38, -2.15);
+    const gun = grp(tur, 'gun', 0, .4, -2.3);
+    pt(gun, G.barrelZ, M.camo, .11, .11, 5.6, 0, 0, -2.8);
+    pt(gun, G.barrelZ, M.camo, .18, .18, .7, 0, 0, -2.4);
+    pt(gun, G.barrelZ, M.dark, .14, .14, .3, 0, 0, -5.55);
+    const mz = new THREE.Object3D(); mz.name = 'muzzle'; mz.position.set(0, 0, -5.8); gun.add(mz);
+    pt(tur, G.cyl, M.camo, .4, .32, .4, .6, .94, .5); pt(tur, G.cyl, M.olive, .32, .06, .32, .6, 1.13, .5);
+    pt(tur, G.barrelZ, M.dark, .04, .04, .9, .6, 1.22, 0);
+    pt(tur, G.cyl8, M.dark, .02, 2.4, .02, -.9, 1.95, 1.6);
+    for (const s of [-1, 1]) pt(tur, G.box, M.olive, .35, .25, .3, s * 1.3, .55, -1.2);
+    g.userData.r = 5; return g;
+  },
+  radar(A) { // 방공 레이더 기지
+    const { G, M } = A, g = new THREE.Group();
+    pt(g, G.box, M.pad, 18, .3, 18, 0, .15, 0).userData.pad = true;
+    pt(g, G.box, M.olive, 5, 3, 3.6, 4.8, 1.8, 5); pt(g, G.box, M.door, 1.0, 2.0, .06, 4.8, 1.3, 3.18);
+    pt(g, G.box, M.steel, 1.4, 1.4, 1.4, 7.5, 1.0, 1.5);
+    pt(g, A.tower, M.concrete, 1, 1, 1, 0, 3.9, 0);
+    const dish = grp(g, 'dish', 0, 7.8, 0);
+    pt(dish, G.box, M.steel, 1.8, .6, 1.4, 0, 0, 0); pt(dish, G.box, M.steel, .3, 1.6, .3, 0, .9, .2);
+    const head = grp(dish, null, 0, 1.8, -.3); head.rotation.x = .18;
+    pt(head, A.dishG, M.grid, 1, 1, 1, 0, 0, 0);
+    pt(head, G.box, M.steel, .4, .4, .6, 0, 0, -2.9);
+    pt(head, G.box, M.steel, .06, .06, 3.2, 0, 1.0, -1.6, 0, -.36); pt(head, G.box, M.steel, .06, .06, 3.2, 0, -1.0, -1.6, 0, .36);
+    pt(g, G.cyl, M.concrete, 3.3, 1.6, 3.3, -5, .8, -4.5);
+    pt(g, A.ico, M.whiteF, 3.7, 3.7, 3.7, -5, 3.4, -4.5);
+    pt(g, G.cyl8, M.steel, .12, 12, .12, -6.5, 6, 5.5);
+    for (const y of [9, 10.5, 12]) pt(g, G.box, M.steel, 2.4 - (y - 9) * .4, .06, .06, -6.5, y, 5.5);
+    g.userData.r = 8; return g;
+  },
+  bldg(A) { // 격납고 / 막사 / 지휘 벙커 중 하나
+    const { G, M } = A, g = new THREE.Group(), v = Math.random();
+    if (v < .35) {
+      const w = rand(22, 30), len = rand(28, 38), h = w * .5 * .72;
+      pt(g, G.box, M.pad, w + 8, .25, len + 24, 0, .12, -7).userData.pad = true;
+      pt(g, A.arch, M.hangar, w / 2, h, len, 0, 0, 0);
+      pt(g, A.halfDisc, M.concrete, w / 2, h, 1, 0, 0, len / 2);
+      pt(g, A.halfDisc, M.concrete, w / 2, h, 1, 0, 0, -len / 2, Math.PI);
+      pt(g, G.box, M.door, w * .72, h * .78, .12, 0, h * .39, -len / 2 - .08);
+      for (let i = 0; i < 4; i++) pt(g, G.box, M.steel, .06, h * .78, .14, (i - 1.5) * w * .18, h * .39, -len / 2 - .15);
+      g.userData.r = Math.max(w, len) / 2;
+    } else if (v < .75) {
+      const w = rand(18, 34), d = rand(12, 20), h = rand(6, 10);
+      pt(g, G.box, M.pad, w + 8, .25, d + 8, 0, .12, 0).userData.pad = true;
+      pt(g, G.box, M.wall, w, h, d, 0, h / 2, 0);
+      pt(g, A.prism, M.roof, w + 1.2, h * .3, d + 1.2, 0, h, 0);
+      for (let i = 0; i < 3; i++) pt(g, G.cyl8, M.steel, .35, .9, .35, (i - 1) * w / 4, h + h * .15 + .45, (i - 1) * 1.5);
+      pt(g, G.box, M.door, 3, 3.5, .1, w * .25, 1.75, -d / 2 - .06); pt(g, G.box, M.door, 1.2, 2.2, .1, -w * .3, 1.1, -d / 2 - .06);
+      g.userData.r = Math.max(w, d) / 2;
+    } else {
+      const w = rand(16, 24), d = rand(14, 20), h = rand(4, 6);
+      pt(g, G.box, M.pad, w + 10, .25, d + 10, 0, .12, 0).userData.pad = true;
+      pt(g, A.frustum, M.concreteF, w, h, d, 0, h / 2, 0);
+      pt(g, G.box, M.earth, w * .66, .5, d * .66, 0, h + .2, 0);
+      pt(g, G.box, M.concreteF, 4, 3, 3, 0, 1.5, -d / 2 - .6); pt(g, G.box, M.door, 2.2, 2.2, .1, 0, 1.1, -d / 2 - 2.15);
+      for (const s of [-1, 1]) pt(g, G.cyl8, M.steel, .08, 10, .08, s * w * .22, h + 5, d * .15);
+      pt(g, A.smallDish, M.white, 1, 1, 1, w * .18, h + 1.3, -d * .12);
+      for (let i = 0; i < 6; i++) pt(g, G.bag, M.sand, 2.0, .55, .9, -3 + (i % 3) * 2.05, .3 + Math.floor(i / 3) * .5, -d / 2 - 3.8);
+      g.userData.r = Math.max(w, d) / 2;
+    }
+    return g;
+  },
+  fuel(A) { // 유류 저장 탱크 단지 + 방유제
+    const { G, M } = A, g = new THREE.Group();
+    pt(g, A.berm, M.dirt, 1, 1, 1, 0, 0, 0).userData.pad = true;
+    pt(g, G.cyl, M.pad, 14.6, .12, 14.6, 0, .06, 0).userData.pad = true;
+    const four = Math.random() < .5, spots = four ? [[-6, -6], [6, -6], [-6, 6], [6, 6]] : [[-6, -4], [6, -4], [0, 6.5]], r = four ? 3.8 : 4.4;
+    for (const [x, z] of spots) {
+      const h = rand(6, 8);
+      pt(g, G.cyl, M.tank, r, h, r, x, h / 2, z);
+      pt(g, A.dome, M.white, r, r * .3, r, x, h, z);
+      pt(g, G.box, M.dark, .55, h, .12, x + r * .72, h / 2, z + r * .72, Math.PI / 4);
+    }
+    pt(g, A.pipeX, M.steel, 18, .22, .22, 0, .6, 0); pt(g, A.pipeX, M.steel, 18, .22, .22, 0, .6, 1.2, Math.PI / 2);
+    pt(g, G.box, M.wall, 4, 3, 3.5, 9, 1.5, 9);
+    g.userData.r = 16; return g;
+  }
+};
+const GCACHE = {};
+function buildGround(type) {
+  const cache = type === 'aaa' || type === 'sam' || type === 'tank' || type === 'radar';
+  let g;
+  if (cache && GCACHE[type]) g = GCACHE[type].clone();
+  else { g = GBUILD[type](gndAssets()); bake(g); if (cache) { GCACHE[type] = g; g = g.clone(); } }
+  const parts = { r: g.userData.r };
+  for (const n of ['tur', 'barrel', 'muzzle', 'dish', 'gun', 'launch']) { const o = g.getObjectByName(n); if (o) parts[n] = o; }
   return { g, parts };
+}
+let gBurnt = null;
+function wreckGround(g) {
+  const burnt = gBurnt || (gBurnt = [mat(0x1d1b19), mat(0x2a2622), mat(0x161513)]);
+  let i = 0; g.mesh.traverse(c => { if (c.isMesh && !c.userData.pad) c.material = burnt[(i++) % 3]; });
+  const p = g.parts;
+  if (g.type === 'tank') { p.tur.position.y += .45; p.tur.position.x += rand(-1.2, 1.2); p.tur.rotation.z = rand(-.45, .45); p.tur.rotation.x = rand(-.25, .25); }
+  else if (g.type === 'aaa') { p.barrel.rotation.x = -.12; p.tur.rotation.z = .1; }
+  else if (g.type === 'sam') { p.barrel.rotation.x = .05; p.tur.rotation.z = .22; }
+  else if (g.type === 'radar') { p.dish.rotation.z = .9; p.dish.position.y -= 3.5; }
+  else for (const c of g.mesh.children) if (c.isMesh && !c.userData.pad) c.scale.y *= .35;
 }
 const GSPEC = {
   aaa: { hp: 40, score: 150, r: 6, name: '대공포' }, sam: { hp: 60, score: 250, r: 7, name: '지대공 미사일' },
@@ -604,7 +863,29 @@ function addGround(type, x, z) {
   const o = { type, mesh: g, parts, pos: new V3(x, type === 'radar' ? 10 : 3, z), hp: sp.hp, alive: true, r: parts.r || sp.r, cd: rand(0, 3), burst: 0, fireT: 0, lockT: 0, smokeT: 0, active: null };
   grounds.push(o); return o;
 }
+let baseArea = null;
+function buildBaseArea() {
+  const S = 2600, px = 1024, k = px / S;
+  const t = canvasTex(px, px, (g, w) => {
+    const c = w / 2, R = w / 2;
+    const gr = g.createRadialGradient(c, c, R * .55, c, c, R);
+    gr.addColorStop(0, 'rgba(150,138,104,.92)'); gr.addColorStop(1, 'rgba(150,138,104,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, w, w);
+    g.globalAlpha = .25; for (let i = 0; i < 9000; i++) { const a = rand(0, 7), r = Math.sqrt(Math.random()) * R * .8; g.fillStyle = Math.random() < .5 ? '#6f6448' : '#b4a883'; g.fillRect(c + Math.cos(a) * r, c + Math.sin(a) * r, 2, 2); } g.globalAlpha = 1;
+    g.strokeStyle = '#4b4a46'; g.lineCap = 'round';
+    g.lineWidth = 14 * k; g.beginPath(); g.arc(c, c, 900 * k, 0, 7); g.stroke();
+    g.lineWidth = 11 * k; for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2 + .3; g.beginPath(); g.moveTo(c + Math.cos(a) * 120 * k, c + Math.sin(a) * 120 * k); g.lineTo(c + Math.cos(a) * 1250 * k, c + Math.sin(a) * 1250 * k); g.stroke(); }
+    g.lineWidth = 16 * k; g.beginPath(); g.moveTo(c, c + 120 * k); g.lineTo(c, w); g.stroke();
+    g.fillStyle = '#5c5a54'; g.fillRect(c - 140 * k, c - 140 * k, 280 * k, 280 * k);
+    g.strokeStyle = 'rgba(40,38,32,.8)'; g.lineWidth = 2; g.setLineDash([6, 5]); g.beginPath(); g.arc(c, c, 1180 * k, 0, 7); g.stroke(); g.setLineDash([]);
+    g.strokeStyle = 'rgba(80,70,50,.35)'; g.lineWidth = 1.5; for (let i = 0; i < 40; i++) { g.beginPath(); const a = rand(0, 7), r = rand(100, 1100) * k; g.arc(c, c, r, a, a + rand(.1, .5)); g.stroke(); }
+  });
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(S, S), new THREE.MeshLambertMaterial({ map: t, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }));
+  m.rotation.x = -Math.PI / 2; m.position.set(0, .03, BASE_Z); scene.add(m); return m;
+}
 function setupGround() {
+  if (!baseArea) baseArea = buildBaseArea();
   for (const o of grounds) scene.remove(o.mesh);
   grounds = [];
   const ring = (n, rmin, rmax) => { const a = []; for (let i = 0; i < n; i++) { const ang = rand(0, Math.PI * 2), r = rand(rmin, rmax); a.push([Math.sin(ang) * r, BASE_Z + Math.cos(ang) * r]); } return a; };
@@ -814,8 +1095,7 @@ function damageGround(g, dmg) {
   g.hp -= dmg;
   if (g.hp <= 0) {
     g.alive = false; explosion(g.pos, g.type === 'fuel' ? 2.4 : g.type === 'bldg' ? 1.8 : 1.2);
-    g.mesh.traverse(c => { if (c.isMesh) c.material = mat(0x1d1b19); });
-    g.mesh.scale.y = .45; g.smokeT = 0; g.burnT = 40;
+    wreckGround(g); g.smokeT = 0; g.burnT = 40; g.fireT = 0;
     const sp = GSPEC[g.type]; score += sp.score;
     showMsg(sp.name + ' 파괴 +' + sp.score, 1.8, '#5dff8a');
     if (player.gndTarget === g) { player.gndTarget = null; player.gndLockT = 0; }
@@ -1058,17 +1338,32 @@ function flareBreak() {
 const _gp = new V3();
 function updateGround(g, dt) {
   if (!g.alive) {
-    if (g.burnT > 0) { g.burnT -= dt; g.smokeT -= dt; if (g.smokeT <= 0) { g.smokeT = .25; spawnP(_gp.copy(g.pos).setY(4), _pv.set(rand(-2, 2), rand(10, 16), rand(-2, 2)), 7, 10, 60, 0x2b2b2b, .55, false); } }
+    if (g.burnT > 0) {
+      g.burnT -= dt; g.smokeT -= dt; g.fireT -= dt;
+      const big = g.type === 'fuel' || g.type === 'bldg';
+      if (g.smokeT <= 0) { g.smokeT = big ? .18 : .25; spawnP(_gp.copy(g.pos).setY(4), _pv.set(rand(-2, 2), rand(10, 16), rand(-2, 2)), 7, big ? 14 : 10, big ? 80 : 60, 0x2b2b2b, .55, false); }
+      if (g.burnT > 18 && g.fireT <= 0 && g.pos.distanceToSquared(player.pos) < 9000 * 9000) {
+        g.fireT = .07; const r = g.r * (big ? .5 : .3);
+        spawnP(_gp.set(g.pos.x + rand(-r, r), rand(.5, 2.5), g.pos.z + rand(-r, r)), _pv.set(rand(-1, 1), rand(4, 9), rand(-1, 1)), rand(.5, .9), big ? 4 : 2.5, big ? 10 : 6, Math.random() < .5 ? 0xff7a20 : 0xffb040, .9, true);
+      }
+    }
     return;
   }
   if (g.parts.dish) g.parts.dish.rotation.y += dt * 1.5;
-  if (g.type !== 'aaa' && g.type !== 'sam') return;
+  if (g.type !== 'aaa' && g.type !== 'sam' && g.type !== 'tank') return;
   _gp.copy(player.pos).sub(g.pos); const d = _gp.length();
   const airborne = player.alive && !player.onGround && state === 'play';
-  if (g.parts.tur && d < 12000) {
-    g.parts.tur.rotation.y = Math.atan2(-_gp.x, -_gp.z) - g.mesh.rotation.y;
-    if (g.type === 'aaa') g.parts.barrel.rotation.x = clamp(Math.atan2(_gp.y, Math.hypot(_gp.x, _gp.z)), 0, 1.4);
+  const range = g.type === 'tank' ? 5000 : 12000;
+  if (d < range) { // 포탑 선회 (속도 제한)
+    const want = Math.atan2(-_gp.x, -_gp.z) - g.mesh.rotation.y, tur = g.parts.tur;
+    let diff = want - tur.rotation.y; diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+    const rate = (g.type === 'aaa' ? 1.6 : g.type === 'sam' ? .8 : .45) * dt;
+    tur.rotation.y += clamp(diff, -rate, rate);
+    const elev = Math.atan2(_gp.y, Math.hypot(_gp.x, _gp.z)), el = g.type === 'aaa' ? clamp(elev, 0, 1.4) : g.type === 'sam' ? clamp(elev + .25, .35, 1.1) : clamp(elev, -.05, .3);
+    const ob = g.type === 'tank' ? g.parts.gun : g.parts.barrel;
+    ob.rotation.x += clamp(el - ob.rotation.x, -dt * .8, dt * .8);
   }
+  if (g.type === 'tank') return;
   g.cd -= dt;
   if (g.type === 'aaa') {
     if (airborne && d < 3600) {
@@ -1076,11 +1371,13 @@ function updateGround(g, dt) {
         g.fireT -= dt;
         if (g.fireT <= 0) {
           g.fireT = .11; g.burst--;
+          g.mesh.updateMatrixWorld(); const muzzle = g.parts.muzzle.getWorldPosition(_tgt);
           let t = d / 850; _aim.copy(player.pos).addScaledVector(player.vel, t);
-          t = _aim.distanceTo(g.pos) / 850; _aim.copy(player.pos).addScaledVector(player.vel, t);
-          const muzzle = _tgt.copy(g.pos).setY(5);
+          t = _aim.distanceTo(muzzle) / 850; _aim.copy(player.pos).addScaledVector(player.vel, t);
           _aim.sub(muzzle).normalize().add(_pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(.032)).normalize();
           fireBullet(muzzle, _aim, 850, null, 'enemy', 4, 0xff7a30, t + rand(-.15, .2), true);
+          spawnP(muzzle, _pv.set(0, 0, 0), .07, 1.2, 3.2, 0xffc060, 1, true);
+          if (g.burst % 3 === 0) spawnP(muzzle, _pv.set(rand(-1, 1), 2, rand(-1, 1)), 1.2, 1, 4, 0x9a9a92, .4, false);
         }
       } else if (g.cd <= 0) { g.burst = 10; g.cd = rand(2.8, 4.5); }
     }
@@ -1090,8 +1387,12 @@ function updateGround(g, dt) {
     if (g.active && (g.active.dead)) g.active = null;
     if (g.lockT > 2.5 && g.cd <= 0 && !g.active) {
       g.cd = rand(12, 16);
-      const p = _tgt.copy(g.pos).setY(6);
-      g.active = launchMissile('enemy', 'sam', p, _pv.copy(player.pos).sub(p).normalize().setY(1).normalize(), 60, player);
+      g.mesh.updateMatrixWorld();
+      const p = g.parts.launch.getWorldPosition(_tgt).clone();
+      const dir = g.parts.barrel.getWorldDirection(_pv).negate().clone();
+      g.active = launchMissile('enemy', 'sam', p, dir, 60, player);
+      for (let i = 0; i < 10; i++) spawnP(_gp.copy(g.pos).setY(2), _pv.set(rand(-12, 12), rand(1, 6), rand(-12, 12)), rand(2.5, 4), 4, 16, 0xcac4b4, .6, false, 1.2);
+      spawnP(p, _pv.set(0, 0, 0), .3, 3, 9, 0xffd080, 1, true);
       showMsg('지대공 미사일 발사 경보!', 1.8, '#ff6a50');
     }
   }
