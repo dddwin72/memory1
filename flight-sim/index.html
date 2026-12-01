@@ -245,54 +245,233 @@ for (let i = 0; i < 90; i++) {
   s.position.set(rand(-20000, 20000), rand(2200, 4200), rand(-26000, 8000)); scene.add(s);
 }
 
-// ---------------- 파티클 ----------------
-const PMAX = 1400; const parts = []; let pIdx = 0;
-for (let i = 0; i < PMAX; i++) {
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: softTex, transparent: true, depthWrite: false }));
-  s.visible = false; scene.add(s);
-  parts.push({ s, life: 0, max: 1, vel: new V3(), s0: 1, s1: 1, a0: 1, drag: 0 });
+// ---------------- 파티클 / 폭발 효과 (GPU 포인트: 가산(불꽃) 1회 + 일반(연기) 1회 드로우) ----------------
+// 아틀라스 2×2: 0 부드러운 광원, 1 불덩이, 2 연기 뭉치, 3 섬광(빛줄기)
+const FX_ATLAS = canvasTex(512, 512, (G) => {
+  const frame = (fx, fy, draw) => {
+    const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
+    const blob = (cx, cy, r, a, v) => { const gr = g.createRadialGradient(cx, cy, 0, cx, cy, r); gr.addColorStop(0, `rgba(${v},${v},${v},${a})`); gr.addColorStop(1, `rgba(${v},${v},${v},0)`); g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.fill(); };
+    draw(g, blob);
+    g.globalCompositeOperation = 'destination-in';
+    const m = g.createRadialGradient(128, 128, 70, 128, 128, 124); m.addColorStop(0, 'rgba(0,0,0,1)'); m.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = m; g.fillRect(0, 0, 256, 256);
+    G.drawImage(c, fx * 256, fy * 256);
+  };
+  frame(0, 0, (g, blob) => blob(128, 128, 120, 1, 255));
+  frame(1, 0, (g, blob) => { // 불덩이: 밝기 차이가 있는 난류 뭉치
+    for (let i = 0; i < 40; i++) { const a = rand(0, 7), r = Math.sqrt(Math.random()) * 58; blob(128 + Math.cos(a) * r, 128 + Math.sin(a) * r, rand(20, 48), rand(.3, .6), rand(120, 255) | 0); }
+    blob(128, 128, 50, .55, 255);
+  });
+  frame(0, 1, (g, blob) => { // 연기 뭉치
+    for (let i = 0; i < 34; i++) { const a = rand(0, 7), r = Math.sqrt(Math.random()) * 62; blob(128 + Math.cos(a) * r, 128 + Math.sin(a) * r, rand(26, 52), rand(.22, .42), rand(140, 255) | 0); }
+    g.globalCompositeOperation = 'destination-out'; for (let i = 0; i < 50; i++) { const a = rand(0, 7), r = rand(55, 110); g.fillStyle = 'rgba(0,0,0,.1)'; g.beginPath(); g.arc(128 + Math.cos(a) * r, 128 + Math.sin(a) * r, rand(6, 16), 0, 7); g.fill(); }
+    g.globalCompositeOperation = 'source-over';
+  });
+  frame(1, 1, (g, blob) => { // 섬광
+    blob(128, 128, 66, 1, 255);
+    for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2 + .2; g.save(); g.translate(128, 128); g.rotate(a); const gr = g.createLinearGradient(0, 0, 118, 0); gr.addColorStop(0, 'rgba(255,255,255,.8)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.beginPath(); g.moveTo(0, -5); g.lineTo(118, 0); g.lineTo(0, 5); g.fill(); g.restore(); }
+  });
+});
+const FX_VS = `attribute float psize; attribute vec3 pcolor; attribute float palpha; attribute float prot; attribute float pframe;
+uniform float scale; varying vec3 vColor; varying float vAlpha; varying float vRot; varying float vFrame; varying float vDepth;
+void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv;
+  gl_PointSize = psize * scale / max(-mv.z, 0.5); vColor = pcolor; vAlpha = palpha; vRot = prot; vFrame = pframe; vDepth = -mv.z; }`;
+const FX_FS = `uniform sampler2D atlas; uniform vec3 fogColor; uniform float fogNear; uniform float fogFar; uniform float additive;
+varying vec3 vColor; varying float vAlpha; varying float vRot; varying float vFrame; varying float vDepth;
+void main(){ vec2 p = gl_PointCoord - 0.5; float c = cos(vRot), s = sin(vRot); p = vec2(c * p.x - s * p.y, s * p.x + c * p.y) * 0.98 + 0.5;
+  if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) discard;
+  vec2 uv = vec2((mod(vFrame, 2.0) + p.x) * 0.5, 1.0 - (floor(vFrame / 2.0) + p.y) * 0.5);
+  vec4 t = texture2D(atlas, uv); float a = t.a * vAlpha * (1.0 - smoothstep(0.42, 0.5, length(p - 0.5))); if (a < 0.004) discard;
+  float f = smoothstep(fogNear, fogFar, vDepth); vec3 col = vColor * t.rgb;
+  if (additive > 0.5) gl_FragColor = vec4(col * (1.0 - f), a); else gl_FragColor = vec4(mix(col, fogColor, f), a); }`;
+function makePS(max, additive) {
+  const geo = new THREE.BufferGeometry(), arr = {};
+  for (const [k, n] of [['position', 3], ['pcolor', 3], ['psize', 1], ['palpha', 1], ['prot', 1], ['pframe', 1]]) { arr[k] = new Float32Array(max * n); geo.setAttribute(k, new THREE.BufferAttribute(arr[k], n).setUsage(THREE.DynamicDrawUsage)); }
+  const mat = new THREE.ShaderMaterial({ vertexShader: FX_VS, fragmentShader: FX_FS, transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    uniforms: { atlas: { value: FX_ATLAS }, scale: { value: 500 }, fogColor: { value: new THREE.Color(FOG_COLOR) }, fogNear: { value: scene.fog.near }, fogFar: { value: scene.fog.far }, additive: { value: additive ? 1 : 0 } } });
+  const pts = new THREE.Points(geo, mat); pts.frustumCulled = false; pts.renderOrder = additive ? 3 : 2; scene.add(pts);
+  const P = []; for (let i = 0; i < max; i++) P.push({ life: 0 });
+  return { geo, arr, mat, P, max, idx: 0 };
 }
-function spawnP(pos, vel, life, s0, s1, color, alpha, additive, drag) {
-  const p = parts[pIdx]; pIdx = (pIdx + 1) % PMAX;
-  p.s.visible = true; p.s.position.copy(pos); p.vel.copy(vel); p.life = p.max = life;
-  p.s0 = s0; p.s1 = s1; p.a0 = alpha; p.drag = drag || 0;
-  p.s.material.color.set(color); p.s.material.opacity = alpha;
-  p.s.material.blending = additive ? THREE.AdditiveBlending : THREE.NormalBlending;
-  p.s.scale.set(s0, s0, 1);
+const FXF = makePS(2600, true), FXS = makePS(3400, false);
+function emit(sys, o) { // o: x,y,z vx,vy,vz life s0 s1 c0 c1 a frame rot rs drag buoy grav fin
+  const p = sys.P[sys.idx]; sys.idx = (sys.idx + 1) % sys.max;
+  p.x = o.x; p.y = o.y; p.z = o.z; p.vx = o.vx || 0; p.vy = o.vy || 0; p.vz = o.vz || 0;
+  p.life = p.max = o.life; p.s0 = o.s0; p.s1 = o.s1; p.c0 = o.c0; p.c1 = o.c1 || o.c0; p.a = o.a == null ? 1 : o.a;
+  p.frame = o.frame || 0; p.rot = o.rot == null ? rand(0, 6.28) : o.rot; p.rs = o.rs || 0; p.drag = o.drag || 0; p.buoy = o.buoy || 0; p.grav = o.grav || 0; p.fin = o.fin || 0;
+  return p;
 }
-const _pv = new V3();
-function updateParts(dt) {
-  for (const p of parts) {
+const _col = c => typeof c === 'number' ? [((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255] : c;
+function spawnP(pos, vel, life, s0, s1, color, alpha, additive, drag, frame) { // 기존 호출 호환
+  const c = _col(color);
+  emit(additive ? FXF : FXS, { x: pos.x, y: pos.y, z: pos.z, vx: vel.x, vy: vel.y, vz: vel.z, life, s0, s1, c0: c, a: alpha, drag, frame: frame != null ? frame : additive ? 0 : 2, rs: rand(-.6, .6) });
+}
+function updatePS(sys, dt) {
+  const A = sys.arr; let n = 0;
+  for (const p of sys.P) {
     if (p.life <= 0) continue;
-    p.life -= dt;
-    if (p.life <= 0) { p.s.visible = false; continue; }
-    const t = 1 - p.life / p.max;
-    if (p.drag) p.vel.multiplyScalar(Math.max(0, 1 - p.drag * dt));
-    p.s.position.addScaledVector(p.vel, dt);
-    const sc = p.s0 + (p.s1 - p.s0) * Math.sqrt(t); p.s.scale.set(sc, sc, 1);
-    p.s.material.opacity = p.a0 * (1 - t);
+    p.life -= dt; if (p.life <= 0) continue;
+    const t = 1 - p.life / p.max, dk = p.drag ? Math.max(0, 1 - p.drag * dt) : 1;
+    p.vx *= dk; p.vz *= dk; p.vy = p.vy * dk + (p.buoy - p.grav) * dt;
+    p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.rot += p.rs * dt;
+    const e = 1 - (1 - t) * (1 - t), k3 = n * 3;
+    A.position[k3] = p.x; A.position[k3 + 1] = p.y; A.position[k3 + 2] = p.z;
+    A.pcolor[k3] = p.c0[0] + (p.c1[0] - p.c0[0]) * t; A.pcolor[k3 + 1] = p.c0[1] + (p.c1[1] - p.c0[1]) * t; A.pcolor[k3 + 2] = p.c0[2] + (p.c1[2] - p.c0[2]) * t;
+    A.psize[n] = p.s0 + (p.s1 - p.s0) * e;
+    A.palpha[n] = p.a * (p.fin ? Math.min(1, t / p.fin) : 1) * (1 - t) * (1 - t * .3);
+    A.prot[n] = p.rot; A.pframe[n] = p.frame; n++;
+  }
+  for (const k in A) sys.geo.attributes[k].needsUpdate = true;
+  sys.geo.setDrawRange(0, n);
+  sys.mat.uniforms.scale.value = FPX * renderer.getPixelRatio();
+}
+// 불꽃 튀김: 가산 선분
+const SPK_MAX = 900, spkPos = new Float32Array(SPK_MAX * 6), spkCol = new Float32Array(SPK_MAX * 6), sparks = [];
+const spkGeo = new THREE.BufferGeometry(); spkGeo.setAttribute('position', new THREE.BufferAttribute(spkPos, 3).setUsage(THREE.DynamicDrawUsage)); spkGeo.setAttribute('color', new THREE.BufferAttribute(spkCol, 3).setUsage(THREE.DynamicDrawUsage));
+const spkLines = new THREE.LineSegments(spkGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+spkLines.frustumCulled = false; scene.add(spkLines);
+// 파편: 인스턴스 메시 1개
+const DEB_MAX = 180, debris = [];
+const debMesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), new THREE.MeshLambertMaterial({ color: 0x3b3733 }), DEB_MAX);
+debMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); debMesh.frustumCulled = false; debMesh.count = 0; scene.add(debMesh);
+// 지면 효과: 먼지 충격파 고리, 지면 섬광, 그을음 자국
+const ringTex = canvasTex(128, 128, (g, w) => { const gr = g.createRadialGradient(64, 64, 20, 64, 64, 64); gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(.7, 'rgba(255,255,255,.9)'); gr.addColorStop(.85, 'rgba(255,255,255,.5)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, w, w); });
+const scorchTex = canvasTex(128, 128, (g) => {
+  for (let i = 0; i < 26; i++) { const a = rand(0, 7), r = rand(0, 34), x = 64 + Math.cos(a) * r, y = 64 + Math.sin(a) * r, rr = rand(14, 30); const gr = g.createRadialGradient(x, y, 0, x, y, rr); gr.addColorStop(0, 'rgba(14,12,10,.55)'); gr.addColorStop(1, 'rgba(14,12,10,0)'); g.fillStyle = gr; g.beginPath(); g.arc(x, y, rr, 0, 7); g.fill(); }
+  g.fillStyle = 'rgba(10,9,8,.6)'; g.beginPath(); g.arc(64, 64, 16, 0, 7); g.fill();
+  for (let i = 0; i < 40; i++) { const a = rand(0, 7), r = rand(30, 60); g.fillStyle = 'rgba(20,18,15,.35)'; g.fillRect(64 + Math.cos(a) * r, 64 + Math.sin(a) * r, rand(1, 4), rand(1, 4)); }
+});
+const flatGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+const mkPool = (n, mk) => { const a = []; for (let i = 0; i < n; i++) { const m = mk(); m.visible = false; scene.add(m); a.push({ m, t: 0, max: 1, s: 1 }); } a.i = 0; return a; };
+const rings = mkPool(8, () => new THREE.Mesh(flatGeo, new THREE.MeshBasicMaterial({ map: ringTex, color: 0xb8a27e, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12 })));
+const glows = mkPool(6, () => new THREE.Mesh(flatGeo, new THREE.MeshBasicMaterial({ map: softTex, color: 0xff8a30, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12 })));
+const scorchMat = new THREE.MeshLambertMaterial({ map: scorchTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -10 });
+const scorches = mkPool(40, () => new THREE.Mesh(flatGeo, scorchMat));
+const usePool = pool => { const o = pool[pool.i]; pool.i = (pool.i + 1) % pool.length; o.m.visible = true; return o; };
+let flashFx = 0;
+const pendingShake = [];
+const _pv = new V3(), _dv = new V3(), _dq = new Q(), _dm = new THREE.Matrix4(), _ds = new V3();
+function spark(x, y, z, speed, up, life, col) {
+  if (sparks.length >= SPK_MAX) return;
+  _dv.set(rand(-1, 1), rand(-1, 1) + up, rand(-1, 1)).normalize().multiplyScalar(speed * rand(.4, 1));
+  sparks.push({ x, y, z, vx: _dv.x, vy: _dv.y, vz: _dv.z, life, max: life, c: col || [1, .7, .3] });
+}
+function addDebris(pos, size, n, burnChance) {
+  for (let i = 0; i < n; i++) {
+    if (debris.length >= DEB_MAX) debris.shift();
+    _dv.set(rand(-1, 1), rand(.2, 1.4), rand(-1, 1)).normalize().multiplyScalar(rand(15, 55) * Math.sqrt(size));
+    debris.push({ p: pos.clone(), v: _dv.clone(), q: new Q().setFromEuler(new THREE.Euler(rand(0, 6), rand(0, 6), rand(0, 6))), ax: new V3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize(), w: rand(4, 14),
+      s: new V3(rand(.3, 1.1), rand(.2, .7), rand(.3, .9)).multiplyScalar(Math.min(1.6, .6 + size * .4)), life: rand(4, 7), burn: Math.random() < burnChance, trail: 0, bounce: 0 });
   }
 }
 function explosion(pos, size, noSound) {
   size = size || 1;
-  for (let i = 0; i < 16; i++) {
-    _pv.set(rand(-1, 1), rand(-.6, 1.2), rand(-1, 1)).normalize().multiplyScalar(rand(10, 45) * size);
-    spawnP(pos, _pv, rand(.5, 1.1), 6 * size, rand(28, 50) * size, i % 3 ? 0xffa030 : 0xfff0a0, 1, true, 2.5);
+  const th = terrainHeight(pos.x, pos.z), low = pos.y - th < 5 + size * 4, X = pos.x, Y = pos.y, Z = pos.z;
+  const big = Math.sqrt(size);
+  // 1) 섬광
+  emit(FXF, { x: X, y: Y, z: Z, life: .16 + .05 * size, s0: 30 * size, s1: 80 * size, c0: [1, .97, .85], c1: [1, .7, .35], frame: 3, a: 1 });
+  emit(FXF, { x: X, y: Y, z: Z, life: .45, s0: 14 * size, s1: 34 * size, c0: [1, .85, .55], c1: [.9, .3, .05], frame: 0, a: .9 });
+  // 2) 불덩이: 주황 불꽃 덩어리가 팽창하며 검은 연기로 식고, 안쪽은 밝게 빛남
+  const nf = Math.round(14 + 10 * size);
+  for (let i = 0; i < nf; i++) {
+    _dv.set(rand(-1, 1), low ? rand(.1, 1.2) : rand(-1, 1), rand(-1, 1)).normalize().multiplyScalar(rand(6, 26) * big);
+    emit(FXS, { x: X, y: Y, z: Z, vx: _dv.x, vy: _dv.y, vz: _dv.z, life: rand(.9, 1.6) * (.8 + .25 * size), s0: 6 * size, s1: rand(18, 32) * size,
+      c0: [1, rand(.55, .72), .18], c1: [.13, .1, .09], frame: 1, drag: 2.6, buoy: 7, rs: rand(-1.5, 1.5), a: .95 });
   }
-  for (let i = 0; i < 12; i++) {
-    _pv.set(rand(-1, 1), rand(0, 1.5), rand(-1, 1)).multiplyScalar(rand(5, 18) * size);
-    spawnP(pos, _pv, rand(2.5, 4.5), 10 * size, rand(55, 90) * size, i % 2 ? 0x2a2a2a : 0x4a4644, .8, false, 1.2);
+  for (let i = 0; i < Math.round(6 + 4 * size); i++) {
+    _dv.set(rand(-1, 1), low ? rand(.1, 1) : rand(-1, 1), rand(-1, 1)).normalize().multiplyScalar(rand(4, 16) * big);
+    emit(FXF, { x: X, y: Y, z: Z, vx: _dv.x, vy: _dv.y, vz: _dv.z, life: rand(.4, .8) * (.8 + .2 * size), s0: 5 * size, s1: rand(14, 24) * size,
+      c0: [1, .78, .4], c1: [.7, .2, .03], frame: 1, drag: 3, buoy: 6, rs: rand(-1.5, 1.5), a: .55 });
   }
-  const d = pos.distanceTo(player.pos);
-  if (!noSound) sfxExplosion(clamp(1 - d / 6000, 0.05, 1) * Math.min(size, 1.6));
-  if (d < 400) shake = Math.max(shake, (1 - d / 400) * 1.2 * size);
+  // 3) 검은 연기: 불덩이 뒤에 서서히 나타나 피어오름
+  const ns = Math.round(10 + 8 * size);
+  for (let i = 0; i < ns; i++) {
+    _dv.set(rand(-1, 1), low ? rand(.2, 1) : rand(-1, 1), rand(-1, 1)).normalize().multiplyScalar(rand(3, 14) * big);
+    const v = rand(.1, .2);
+    emit(FXS, { x: X + rand(-2, 2) * size, y: Y + rand(0, 3) * size, z: Z + rand(-2, 2) * size, vx: _dv.x, vy: _dv.y, vz: _dv.z, life: rand(3.5, 7) * (.7 + .3 * size),
+      s0: 8 * size, s1: rand(40, 70) * size, c0: [v, v * .95, v * .9], c1: [.42, .41, .4], a: .78, frame: 2, drag: 1.1, buoy: rand(2, 6) * big, fin: .12, rs: rand(-.4, .4) });
+  }
+  // 4) 불꽃 튀김
+  const nsp = Math.round(18 * size);
+  for (let i = 0; i < nsp; i++) spark(X, Y, Z, rand(40, 110) * big, low ? .6 : 0, rand(.5, 1.3), [1, rand(.55, .85), .25]);
+  // 5) 파편
+  if (size >= .9) addDebris(pos, size, Math.round(5 * size), .35);
+  if (low) { // 지면 폭발: 흙 분출, 먼지 고리, 지면 섬광, 그을음, 연기 기둥
+    for (let i = 0; i < Math.round(12 + 10 * size); i++) {
+      _dv.set(rand(-1, 1) * .5, 1, rand(-1, 1) * .5).normalize().multiplyScalar(rand(14, 45) * big);
+      const b = rand(.32, .45);
+      emit(FXS, { x: X, y: th + 1, z: Z, vx: _dv.x, vy: _dv.y, vz: _dv.z, life: rand(1.6, 3.2), s0: 3 * size, s1: rand(12, 22) * size, c0: [b, b * .85, b * .65], c1: [.6, .56, .48], a: .85, frame: 2, grav: 18, drag: .6 });
+    }
+    for (let i = 0; i < 10; i++) { const a = i / 10 * 6.28; emit(FXS, { x: X, y: th + 1.5, z: Z, vx: Math.cos(a) * 30 * big, vy: 1, vz: Math.sin(a) * 30 * big, life: rand(2, 3.5), s0: 6 * size, s1: 24 * size, c0: [.55, .5, .42], c1: [.62, .6, .55], a: .5, frame: 2, drag: 1.6 }); }
+    for (let i = 0; i < Math.round(3 * size); i++) emit(FXS, { x: X + rand(-4, 4), y: th + 4, z: Z + rand(-4, 4), vx: rand(-1, 1), vy: rand(10, 18) * big, vz: rand(-1, 1), life: rand(7, 11), s0: 14 * size, s1: 70 * size, c0: [.12, .11, .1], c1: [.45, .44, .43], a: .6, frame: 2, drag: .3, buoy: 1, fin: .2 });
+    const r = usePool(rings); r.t = 0; r.max = .8; r.s = 75 * big; r.m.position.set(X, th + .15, Z);
+    const gl = usePool(glows); gl.t = 0; gl.max = .6; gl.s = 50 * size; gl.m.position.set(X, th + .2, Z);
+    const sc = usePool(scorches); const ss = rand(9, 13) * size; sc.m.scale.set(ss, 1, ss); sc.m.rotation.y = rand(0, 6); sc.m.position.set(X, th + .06, Z);
+  }
+  if (size >= 2) { // 대형(연료) 폭발: 솟구치는 버섯 불기둥
+    for (let i = 0; i < 18; i++) emit(i % 3 ? FXS : FXF, { x: X + rand(-6, 6), y: Y + rand(0, 6), z: Z + rand(-6, 6), vx: rand(-5, 5), vy: rand(28, 50), vz: rand(-5, 5), life: rand(1.6, 2.6), s0: 16, s1: 70, c0: [1, .62, .2], c1: [.12, .1, .09], frame: 1, drag: 1.2, rs: rand(-1, 1), a: i % 3 ? .95 : .5 });
+  }
+  // 소리(음속 지연)·진동·화면 섬광
+  const d = pos.distanceTo(player.pos), delay = Math.min(d / 343, 4);
+  if (!noSound) sfxBoom(clamp(1 - d / 7000, .04, 1) * Math.min(size, 1.8), d, delay);
+  if (d < 700) pendingShake.push({ t: delay, a: (1 - d / 700) * 1.3 * Math.min(size, 2) });
+  if (d < 900) { _dv.copy(pos).sub(camera.position).normalize(); const fw = camera.getWorldDirection(_ds); if (_dv.dot(fw) > .3) flashFx = Math.max(flashFx, (1 - d / 900) * .45 * Math.min(size, 2)); }
 }
 function flakPuff(pos) {
-  spawnP(pos, _pv.set(0, 0, 0), .25, 4, 22, 0xffd070, 1, true);
-  for (let i = 0; i < 3; i++) spawnP(pos, _pv.set(rand(-4, 4), rand(-2, 4), rand(-4, 4)), rand(2.5, 4), 8, 32, 0x252525, .85, false);
+  emit(FXF, { x: pos.x, y: pos.y, z: pos.z, life: .12, s0: 8, s1: 20, c0: [1, .9, .6], c1: [1, .5, .1], frame: 3 });
+  for (let i = 0; i < 5; i++) emit(FXS, { x: pos.x + rand(-2, 2), y: pos.y + rand(-2, 2), z: pos.z + rand(-2, 2), vx: rand(-5, 5), vy: rand(-2, 4), vz: rand(-5, 5), life: rand(3, 5), s0: 6, s1: rand(22, 34), c0: [.06, .06, .06], c1: [.3, .3, .3], a: .85, frame: 2, drag: 1.5, rs: rand(-.5, .5) });
+  for (let i = 0; i < 6; i++) spark(pos.x, pos.y, pos.z, 60, 0, .35, [1, .75, .4]);
 }
 function smoke(pos, size, life, color, alpha) {
   spawnP(pos, _pv.set(rand(-1, 1), rand(0, 2), rand(-1, 1)), life || 2, size, size * 4, color || 0xdddddd, alpha || .6, false);
+}
+function resetFX() {
+  for (const s of [FXF, FXS]) for (const p of s.P) p.life = 0;
+  sparks.length = 0; debris.length = 0; debMesh.count = 0; pendingShake.length = 0; flashFx = 0;
+  for (const pool of [rings, glows, scorches]) for (const o of pool) o.m.visible = false;
+}
+function updateFX(dt) {
+  updatePS(FXF, dt); updatePS(FXS, dt);
+  // 불꽃
+  let n = 0;
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const s = sparks[i]; s.life -= dt;
+    if (s.life <= 0) { sparks[i] = sparks[sparks.length - 1]; sparks.pop(); continue; }
+    s.vy -= 9.8 * dt; s.vx *= 1 - .8 * dt; s.vy *= 1 - .8 * dt; s.vz *= 1 - .8 * dt;
+    s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
+  }
+  for (const s of sparks) {
+    const k = n * 6, f = s.life / s.max, tl = .035;
+    spkPos[k] = s.x; spkPos[k + 1] = s.y; spkPos[k + 2] = s.z; spkPos[k + 3] = s.x - s.vx * tl; spkPos[k + 4] = s.y - s.vy * tl; spkPos[k + 5] = s.z - s.vz * tl;
+    spkCol[k] = s.c[0] * f; spkCol[k + 1] = s.c[1] * f; spkCol[k + 2] = s.c[2] * f; spkCol[k + 3] = s.c[0] * f * .4; spkCol[k + 4] = s.c[1] * f * .3; spkCol[k + 5] = s.c[2] * f * .2; n++;
+  }
+  spkGeo.setDrawRange(0, n * 2); spkGeo.attributes.position.needsUpdate = true; spkGeo.attributes.color.needsUpdate = true;
+  // 파편
+  let m = 0;
+  for (let i = debris.length - 1; i >= 0; i--) {
+    const d = debris[i]; d.life -= dt;
+    if (d.life <= 0) { debris.splice(i, 1); continue; }
+    if (d.bounce < 3) {
+      d.v.y -= 9.8 * dt; d.v.multiplyScalar(1 - .15 * dt); d.p.addScaledVector(d.v, dt);
+      _dq.setFromAxisAngle(d.ax, d.w * dt); d.q.premultiply(_dq);
+      const gh = terrainHeight(d.p.x, d.p.z) + d.s.y * .6;
+      if (d.p.y < gh) { d.p.y = gh; d.bounce++; d.v.y = Math.abs(d.v.y) * .3; d.v.x *= .45; d.v.z *= .45; d.w *= .5; if (d.bounce === 1) emit(FXS, { x: d.p.x, y: gh, z: d.p.z, vy: 3, life: 1.6, s0: 2, s1: 8, c0: [.5, .45, .38], a: .6, frame: 2 }); }
+      d.trail -= dt;
+      if (d.trail <= 0 && d.bounce === 0) {
+        d.trail = .05;
+        emit(FXS, { x: d.p.x, y: d.p.y, z: d.p.z, vx: rand(-1, 1), vy: 1, vz: rand(-1, 1), life: rand(1.5, 2.5), s0: 1.5, s1: 7, c0: d.burn ? [.12, .11, .1] : [.35, .34, .33], c1: [.5, .5, .5], a: .55, frame: 2 });
+        if (d.burn) emit(FXF, { x: d.p.x, y: d.p.y, z: d.p.z, life: .25, s0: 2.5, s1: 4, c0: [1, .7, .3], c1: [.6, .15, .02], frame: 1 });
+      }
+    }
+    _ds.copy(d.s).multiplyScalar(Math.min(1, d.life / .8));
+    _dm.compose(d.p, d.q, _ds); debMesh.setMatrixAt(m++, _dm);
+  }
+  debMesh.count = m; debMesh.instanceMatrix.needsUpdate = true;
+  // 지면 고리 / 섬광
+  for (const o of rings) if (o.m.visible) { o.t += dt; const t = o.t / o.max; if (t >= 1) { o.m.visible = false; continue; } const r = o.s * (1 - Math.pow(1 - t, 3)); o.m.scale.set(r, 1, r); o.m.material.opacity = .55 * (1 - t); }
+  for (const o of glows) if (o.m.visible) { o.t += dt; const t = o.t / o.max; if (t >= 1) { o.m.visible = false; continue; } o.m.scale.set(o.s, 1, o.s); o.m.material.opacity = (1 - t) * (1 - t); }
+  for (let i = pendingShake.length - 1; i >= 0; i--) { const p = pendingShake[i]; p.t -= dt; if (p.t <= 0) { shake = Math.max(shake, p.a); pendingShake.splice(i, 1); } }
+  flashFx = Math.max(0, flashFx - dt * 2.5);
 }
 
 // ---------------- 오디오 ----------------
@@ -314,9 +493,9 @@ function initAudio() {
   wn.connect(wf); wf.connect(windGain); windGain.connect(master);
   engOsc.start(); engOsc2.start(); wn.start();
 }
-function noiseHit(dur, freq, gain, type, q, sweepTo) {
+function noiseHit(dur, freq, gain, type, q, sweepTo, delay) {
   if (!AC || gain <= 0.001) return;
-  const t = AC.currentTime;
+  const t = AC.currentTime + (delay || 0);
   const s = AC.createBufferSource(); s.buffer = noiseBuf; s.playbackRate.value = rand(.8, 1.2);
   const f = AC.createBiquadFilter(); f.type = type || 'lowpass'; f.frequency.setValueAtTime(freq, t); f.Q.value = q || 1;
   if (sweepTo) f.frequency.exponentialRampToValueAtTime(sweepTo, t + dur);
@@ -330,7 +509,14 @@ function beep(freq, dur, gain, type) {
   g.gain.setValueAtTime(gain || .08, t); g.gain.setValueAtTime(gain || .08, t + dur * .8); g.gain.linearRampToValueAtTime(0, t + dur);
   o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + .02);
 }
-const sfxExplosion = v => noiseHit(1.6, 700, .9 * v, 'lowpass', .7, 60);
+function sfxBoom(v, d, delay) { // 낮은 굉음 + 근거리 파열음 + 파편 소리 (거리만큼 늦게 도착)
+  if (!AC) return;
+  const far = clamp(d / 5000, 0, 1);
+  noiseHit(2.8, 260 - far * 150, 1.1 * v, 'lowpass', .8, 32, delay);
+  noiseHit(1.3, 950 - far * 650, .5 * v, 'lowpass', .6, 110, delay);
+  if (d < 1500) noiseHit(.22, 2200, .55 * v * (1 - d / 1500), 'bandpass', .7, 0, delay);
+  if (d < 1200) for (let i = 0; i < 5; i++) noiseHit(.07, 3600, .1 * v, 'highpass', .7, 0, delay + rand(.25, 1.5));
+}
 const sfxGun = () => noiseHit(.07, 2400, .22, 'bandpass', .8);
 const sfxMissile = () => noiseHit(1.4, 3000, .35, 'bandpass', .5, 300);
 const sfxFlare = () => noiseHit(.35, 5000, .18, 'highpass', .5);
@@ -917,7 +1103,7 @@ function updateFighter(e, dt) {
   if (!e.alive) {
     e.dir.y -= .35 * dt; e.dir.normalize(); e.bank += 3 * dt;
     e.pos.addScaledVector(e.dir, e.speed * dt);
-    e.smokeT -= dt; if (e.smokeT <= 0) { e.smokeT = .04; spawnP(e.pos, _pv.set(0, 3, 0), 3, 6, 28, 0x222222, .8, false); spawnP(e.pos, _pv.set(0, 0, 0), .3, 6, 10, 0xff9a30, 1, true); }
+    e.smokeT -= dt; if (e.smokeT <= 0) { e.smokeT = .04; spawnP(e.pos, _pv.set(0, 3, 0), 3.5, 6, 30, 0x1c1b1a, .8, false); spawnP(e.pos, _pv.set(0, 0, 0), .35, 7, 12, 0xff8a30, 1, true, 0, 1); }
     orient(e.mesh, e.pos, e.dir, e.bank); e.mesh.position.copy(e.pos);
     e.wreckT += dt;
     if (e.pos.y < terrainHeight(e.pos.x, e.pos.z) || e.wreckT > 14) { explosion(e.pos, 1.3); scene.remove(e.mesh); e.dead = true; }
@@ -1070,7 +1256,7 @@ function updateMissile(m, dt) {
   m.prev.copy(m.pos); m.pos.addScaledVector(m.dir, m.speed * dt);
   m.mesh.position.copy(m.pos); orient(m.mesh, m.pos, m.dir, 0);
   m.smokeT -= dt;
-  if (m.smokeT <= 0) { m.smokeT = .03; spawnP(m.pos, _pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)), 2.2, 2.5, 13, 0xe6e6e6, .55, false); }
+  if (m.smokeT <= 0) { m.smokeT = .03; spawnP(m.pos, _pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)), 2.8, 2.8, 15, 0xd4d4d2, .75, false); }
   const sp = MSPEC[m.kind];
   let boom = false, dmgPos = null;
   if (m.owner === 'player') {
@@ -1351,7 +1537,7 @@ function updateGround(g, dt) {
       if (g.smokeT <= 0) { g.smokeT = big ? .18 : .25; spawnP(_gp.copy(g.pos).setY(4), _pv.set(rand(-2, 2), rand(10, 16), rand(-2, 2)), 7, big ? 14 : 10, big ? 80 : 60, 0x2b2b2b, .55, false); }
       if (g.burnT > 18 && g.fireT <= 0 && g.pos.distanceToSquared(player.pos) < 9000 * 9000) {
         g.fireT = .07; const r = g.r * (big ? .5 : .3);
-        spawnP(_gp.set(g.pos.x + rand(-r, r), rand(.5, 2.5), g.pos.z + rand(-r, r)), _pv.set(rand(-1, 1), rand(4, 9), rand(-1, 1)), rand(.5, .9), big ? 4 : 2.5, big ? 10 : 6, Math.random() < .5 ? 0xff7a20 : 0xffb040, .9, true);
+        spawnP(_gp.set(g.pos.x + rand(-r, r), rand(.5, 2.5), g.pos.z + rand(-r, r)), _pv.set(rand(-1, 1), rand(4, 9), rand(-1, 1)), rand(.5, .9), big ? 4 : 2.5, big ? 10 : 6, Math.random() < .5 ? 0xff7a20 : 0xffb040, .9, true, 0, 1);
       }
     }
     return;
@@ -1496,7 +1682,7 @@ function clearWorld() {
   for (const b of bombs) scene.remove(b.mesh);
   for (const f of flares) scene.remove(f.sprite);
   enemies = []; missiles = []; bullets = []; bombs = []; flares = [];
-  for (const p of parts) { p.life = 0; p.s.visible = false; }
+  resetFX();
 }
 function startGame() {
   initAudio(); if (AC && AC.state === 'suspended') AC.resume();
@@ -1547,6 +1733,7 @@ function drawHUD(dt) {
   const ppd = FPX * DEG;
 
   // 피격 비네트
+  if (flashFx > 0) { g.fillStyle = `rgba(255,214,160,${flashFx})`; g.fillRect(0, 0, W, H); }
   if (hurtFlash > 0) {
     const gr = g.createRadialGradient(cx, cy, S * .25, cx, cy, Math.max(W, H) * .75);
     gr.addColorStop(0, 'rgba(255,0,0,0)'); gr.addColorStop(1, `rgba(200,0,0,${hurtFlash * .6})`);
@@ -2250,7 +2437,7 @@ function step(dt) {
   for (const g of grounds) updateGround(g, dt);
   for (const m of missiles) updateMissile(m, dt);
   missiles = missiles.filter(m => !m.dead);
-  updateBullets(dt); updateBombs(dt); updateFlares(dt); updateParts(dt);
+  updateBullets(dt); updateBombs(dt); updateFlares(dt); updateFX(dt);
   updateProgress(dt);
   if (!player.alive) {
     deadTimer -= dt;
