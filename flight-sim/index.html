@@ -922,7 +922,7 @@ function updatePS(sys, dt) {
     if (p.life <= 0) continue;
     p.life -= dt; if (p.life <= 0) continue;
     const t = 1 - p.life / p.max, dk = p.drag ? Math.max(0, 1 - p.drag * dt) : 1;
-    p.vx *= dk; p.vz *= dk; p.vy = p.vy * dk + (p.buoy - p.grav) * dt;
+    p.vx = WIND.x + (p.vx - WIND.x) * dk; p.vz = WIND.z + (p.vz - WIND.z) * dk; p.vy = p.vy * dk + (p.buoy - p.grav) * dt;   // 공기저항은 바람 속도로 수렴 (연기가 바람에 기울어짐)
     p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.rot += p.rs * dt;
     const e = 1 - (1 - t) * (1 - t), k3 = n * 3;
     A.position[k3] = p.x; A.position[k3 + 1] = p.y; A.position[k3 + 2] = p.z;
@@ -1175,6 +1175,7 @@ function impactEjecta(pos, size) { // 지면 관통 폭발: 방사형 흙 분출
   for (let i = 0; i < 14; i++) { const a = i / 14 * 6.28 + rand(-.1, .1), sp = rand(35, 55) * size;
     emit(FXS, { x: pos.x, y: th + 2, z: pos.z, vx: Math.cos(a) * sp, vy: rand(.5, 2), vz: Math.sin(a) * sp, life: rand(3, 5), s0: 5 * size, s1: rand(24, 34) * size, c0: [.58, .53, .45], c1: [.66, .63, .58], a: .55, frame: 2, drag: 1.3 }); }
   shockwave(_wd.set(pos.x, th + 6, pos.z), 95 * size, .5, 0xf4ead8);
+  addCrater(pos.x, pos.z, size);
 }
 function detachChunk(e, obj, burn) { // 기체에서 부품을 떼어내 회전하며 떨어지게 함
   e.mesh.updateMatrixWorld(true);
@@ -1295,13 +1296,123 @@ function resetHitFx() {
   for (const c of chutes) scene.remove(c.g); chutes.length = 0;
   for (const o of shockPool) o.s.visible = false;
 }
+// ---------------- 지상 목표 공격 효과: 재질별 탄착, 손상 단계별 연기·불꽃, 건물 붕괴, 화재·연기 기둥, 분화구 ----------------
+const ARMOR = { tank: 1, aaa: 1, sam: 1, radar: 1 }, _hitP = new V3();
+function segEntry(a, b, c, r, out) { // 선분 a→b 가 구(c, r)에 들어가는 점 (빠른 탄이 한 프레임에 목표를 지나쳐도 맞은 자리에 효과)
+  _wa.subVectors(b, a); const L = _wa.length(); if (L < 1e-6) return out.copy(a); _wa.divideScalar(L);
+  const t = _wb.subVectors(c, a).dot(_wa), d2 = _wb.lengthSq() - t * t, h = Math.sqrt(Math.max(0, r * r - d2));
+  return out.copy(a).addScaledVector(_wa, clamp(t - h, 0, L));
+}
+function targetHitFx(g, pos) { // 탄이 목표에 맞은 자리: 장갑은 금속 불꽃·도탄, 건물은 콘크리트 먼지·조각, 연료 탱크는 불꽃·증기 점화
+  const X = pos.x, Y = pos.y, Z = pos.z, d = pos.distanceTo(player.pos), near = d < 3000;
+  if (ARMOR[g.type]) {
+    emit(FXF, { x: X, y: Y, z: Z, life: .09, s0: 2.5, s1: 6, c0: [1, .97, .85], c1: [1, .6, .25], frame: 3 });
+    if (near) {
+      for (let i = 0; i < 6; i++) spark(X, Y, Z, rand(40, 90), .5, rand(.2, .45), [1, rand(.75, .95), .5]);
+      if (Math.random() < .3) { _wd.set(rand(-1, 1), rand(.2, .9), rand(-1, 1)).normalize().multiplyScalar(rand(250, 400)); frag(X, Y, Z, _wd.x, _wd.y, _wd.z, rand(.4, .7), [1, .85, .5]); }   // 도탄
+      if (d < 1500) snd({ dur: .05, f: rand(2800, 4200), type: 'bandpass', q: 4, g: .12 * clamp(400 / (d + 400), 0, 1), delay: d / 343, pan: panOf(pos), bus: 'ext' });
+    }
+    if (Math.random() < .4) emit(FXS, { x: X, y: Y, z: Z, vx: rand(-1, 1), vy: rand(1, 3), vz: rand(-1, 1), life: rand(1, 1.6), s0: 1.2, s1: rand(4, 7), c0: [.22, .21, .2], c1: [.45, .45, .45], a: .5, frame: 2, drag: 1 });
+  } else if (g.type === 'bldg') {
+    emit(FXF, { x: X, y: Y, z: Z, life: .09, s0: 2, s1: 4, c0: [1, .9, .7], c1: [1, .6, .3], frame: 3, a: .8 });
+    emit(FXS, { x: X, y: Y, z: Z, vx: rand(-2, 2), vy: rand(2, 5), vz: rand(-2, 2), life: rand(1.8, 2.8), s0: 2.5, s1: rand(10, 14), c0: [.44, .42, .39], c1: [.62, .61, .58], a: .8, frame: 2, drag: 1.2 });
+    if (near) for (let i = 0; i < 3; i++) emit(FXS, { x: X, y: Y, z: Z, vx: rand(-7, 7), vy: rand(4, 11), vz: rand(-7, 7), life: rand(.7, 1.1), s0: .7, s1: .9, c0: [.32, .31, .29], a: .95, frame: 2, grav: 14 });
+  } else {
+    emit(FXF, { x: X, y: Y, z: Z, life: .07, s0: 2.5, s1: 6, c0: [1, .95, .8], c1: [1, .6, .25], frame: 3 });
+    if (near) for (let i = 0; i < 4; i++) spark(X, Y, Z, rand(30, 70), .5, rand(.2, .4), [1, .8, .45]);
+    if (Math.random() < .2) emit(FXF, { x: X, y: Y, z: Z, vy: rand(2, 5), life: rand(.4, .7), s0: 4, s1: rand(9, 13), c0: [1, .62, .2], c1: [.6, .15, .02], frame: 1, a: .85 });
+  }
+}
+function damageSmoke(g, dmg, dt) { // 아직 살아있는 손상 목표: 손상이 클수록 짙은 연기와 불꽃
+  if (g.pos.distanceToSquared(player.pos) > 12000 * 12000) return;
+  if (!g.dmgPt) g.dmgPt = new V3(rand(-.35, .35) * g.r, rand(1.5, 3.5), rand(-.35, .35) * g.r);
+  g.dsT = (g.dsT || 0) - dt; if (g.dsT > 0) return;
+  const heavy = dmg > .55; g.dsT = heavy ? .12 : .24;
+  const x = g.pos.x + g.dmgPt.x, y = g.mesh.position.y + g.dmgPt.y, z = g.pos.z + g.dmgPt.z, v = heavy ? rand(.08, .15) : rand(.38, .52);
+  emit(FXS, { x, y, z, vx: rand(-1, 1), vy: rand(3, 6), vz: rand(-1, 1), life: rand(4, 6), s0: 3, s1: rand(14, 22) * (.6 + dmg), c0: [v, v, v], c1: [.52, .52, .53], a: .6, frame: 2, drag: .4, buoy: .5, rs: rand(-.3, .3) });
+  if (heavy) {
+    emit(FXF, { x, y, z, vy: rand(2, 4), life: rand(.4, .7), s0: 2.5, s1: 5, c0: [1, .7, .3], c1: [.7, .2, .03], frame: 1, a: .85 });
+    if (Math.random() < .15) spark(x, y, z, 20, .8, .5, [1, .7, .3]);
+  }
+}
+// 분화구: 미사일·폭탄이 땅에 남기는 흔적 (어두운 구덩이 + 밝은 테두리 + 방사형 분출 자국)
+const craterTex = canvasTex(128, 128, (g) => {
+  const c = 64;
+  for (let i = 0; i < 70; i++) { const a = rand(0, 6.28), r0 = rand(30, 40), r1 = r0 + rand(8, 24); g.strokeStyle = `rgba(66,54,40,${rand(.15, .38)})`; g.lineWidth = rand(1, 3.5); g.beginPath(); g.moveTo(c + Math.cos(a) * r0, c + Math.sin(a) * r0); g.lineTo(c + Math.cos(a) * r1, c + Math.sin(a) * r1); g.stroke(); }
+  const gr = g.createRadialGradient(c, c, 0, c, c, 42);
+  gr.addColorStop(0, 'rgba(24,20,16,.95)'); gr.addColorStop(.5, 'rgba(46,38,30,.92)'); gr.addColorStop(.74, 'rgba(84,70,54,.9)'); gr.addColorStop(.86, 'rgba(132,116,92,.85)'); gr.addColorStop(1, 'rgba(110,94,72,0)');
+  g.fillStyle = gr; g.beginPath(); g.arc(c, c, 42, 0, 7); g.fill();
+  const sh = g.createLinearGradient(c - 26, c - 26, c + 26, c + 26); sh.addColorStop(0, 'rgba(0,0,0,.35)'); sh.addColorStop(.5, 'rgba(0,0,0,0)'); sh.addColorStop(1, 'rgba(255,240,220,.08)');
+  g.fillStyle = sh; g.beginPath(); g.arc(c, c, 26, 0, 7); g.fill();
+  for (let i = 0; i < 30; i++) { const a = rand(0, 6.28), r = rand(38, 58); g.fillStyle = `rgba(60,50,38,${rand(.3, .6)})`; g.fillRect(c + Math.cos(a) * r, c + Math.sin(a) * r, rand(1, 3), rand(1, 3)); }
+});
+const craterMat = new THREE.MeshLambertMaterial({ map: craterTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
+const craters = mkPool(24, () => new THREE.Mesh(flatGeo, craterMat));
+function addCrater(x, z, size) {
+  if (groundHeight(x, z) < WATER_Y + .5) return;
+  const cr = usePool(craters), s = rand(11, 15) * size; cr.m.scale.set(s, 1, s); cr.m.rotation.y = rand(0, 6.28); cr.m.position.set(x, terrainHeight(x, z) + .1, z);
+}
+// 붕괴 애니메이션: 건물·연료 탱크는 주저앉고, 레이더 안테나는 넘어짐
+function setupCollapse(g) {
+  const parts = [], p = g.parts;
+  if (g.type === 'radar' && p.dish) {
+    parts.push({ m: p.dish, py: p.dish.position.y, sy: p.dish.scale.y, rx: p.dish.rotation.x, rz: p.dish.rotation.z, ty: p.dish.position.y - 3.5, tsy: p.dish.scale.y, trx: p.dish.rotation.x, trz: .9 });
+    g.collapse = { t: 0, dur: 1.4, parts, fall: true }; return;
+  }
+  for (const c of g.mesh.children) if (c.isMesh && !c.userData.pad) {
+    const drop = g.type === 'fuel' ? .65 : rand(.55, .75);
+    parts.push({ m: c, py: c.position.y, sy: c.scale.y, rx: c.rotation.x, rz: c.rotation.z, ty: c.position.y * (1 - drop), tsy: c.scale.y * (1 - drop), trx: c.rotation.x + rand(-.12, .12), trz: c.rotation.z + rand(-.12, .12) });
+  }
+  g.collapse = { t: 0, dur: g.type === 'fuel' ? .8 : rand(2, 2.8), parts };
+  if (g.type === 'bldg') { // 무너지며 지면을 따라 굴러 나오는 먼지 구름
+    const R = g.r, y0 = g.mesh.position.y + 1, n = QUALITY >= 1 ? 26 : 14;
+    for (let i = 0; i < n; i++) { const a = rand(0, 6.28), sp = rand(9, 22);
+      emit(FXS, { x: g.pos.x + Math.cos(a) * R * .6, y: y0 + rand(0, 4), z: g.pos.z + Math.sin(a) * R * .6, vx: Math.cos(a) * sp, vy: rand(.5, 3), vz: Math.sin(a) * sp, life: rand(6, 9), s0: 10, s1: rand(30, 48), c0: [.56, .55, .53], c1: [.68, .67, .65], a: .7, frame: 2, drag: .9, buoy: .4, rs: rand(-.3, .3) }); }
+  }
+}
+function collapseStep(g, dt) {
+  const C = g.collapse; C.t += dt; const k = Math.min(1, C.t / C.dur), e = C.fall ? k * k : k * k * (3 - 2 * k);
+  for (const p of C.parts) { p.m.position.y = p.py + (p.ty - p.py) * e; p.m.scale.y = p.sy + (p.tsy - p.sy) * e; p.m.rotation.x = p.rx + (p.trx - p.rx) * e; p.m.rotation.z = p.rz + (p.trz - p.rz) * e; }
+  if (g.type === 'bldg' && k < 1 && Math.random() < dt * 10) { // 무너지는 동안 계속 피어오르는 먼지
+    const a = rand(0, 6.28), r = g.r * rand(.2, .7);
+    emit(FXS, { x: g.pos.x + Math.cos(a) * r, y: g.mesh.position.y + rand(2, 8), z: g.pos.z + Math.sin(a) * r, vx: rand(-3, 3), vy: rand(2, 6), vz: rand(-3, 3), life: rand(5, 8), s0: 8, s1: rand(24, 36), c0: [.66, .63, .58], c1: [.72, .7, .67], a: .55, frame: 2, drag: .6 });
+  }
+  if (k >= 1) { if (C.fall) { const d = g.parts.dish.getWorldPosition(_wd); explosion(d, .4, true); } g.collapse = null; }
+}
+function burnFx(g, dt) { // 파괴된 목표의 화재·연기 기둥 (연료는 불기둥과 검은 기름 연기, 시간이 지나며 약해짐)
+  g.burnT -= dt; g.smokeT -= dt; g.fireT -= dt;
+  const fuel = g.type === 'fuel', big = fuel || g.type === 'bldg', k = clamp(g.burnT / (g.burnMax || 40), 0, 1), near = g.pos.distanceToSquared(player.pos) < 9000 * 9000;
+  if (g.smokeT <= 0) {
+    g.smokeT = (fuel ? .12 : big ? .18 : .25) / (.35 + .65 * k);
+    const v = fuel ? rand(.04, .08) : rand(.1, .18);
+    emit(FXS, { x: g.pos.x + rand(-2, 2), y: g.mesh.position.y + 4, z: g.pos.z + rand(-2, 2), vx: rand(-2, 2), vy: rand(10, 16) * (fuel ? 1.4 : 1), vz: rand(-2, 2), life: fuel ? rand(9, 12) : 7,
+      s0: big ? 14 : 10, s1: (fuel ? 120 : big ? 80 : 60) * (.55 + .45 * k), c0: [v, v, v * .97], c1: [.38, .38, .39], a: .6, frame: 2, drag: .25, buoy: .3, rs: rand(-.2, .2) });
+  }
+  if (near && g.fireT <= 0 && k > .35) {
+    g.fireT = fuel ? .04 : big ? .06 : .08; const r = g.r * (fuel ? .7 : big ? .5 : .3);
+    for (let i = 0; i < (fuel ? 2 : 1); i++) emit(FXF, { x: g.pos.x + rand(-r, r), y: g.mesh.position.y + rand(.3, 2), z: g.pos.z + rand(-r, r), vx: rand(-1, 1), vy: rand(4, 9) * (fuel ? 1.5 : 1), vz: rand(-1, 1),
+      life: rand(.5, 1) * (fuel ? 1.4 : 1), s0: fuel ? 6 : big ? 4 : 2.5, s1: fuel ? 16 : big ? 10 : 6, c0: Math.random() < .5 ? [1, .48, .12] : [1, .7, .25], c1: [.5, .12, .02], frame: 1, a: .9, buoy: 2 });
+  }
+  if (!near) return;
+  const age = (g.burnMax || 40) - g.burnT;
+  if (g.type === 'radar' && age < 10 && Math.random() < dt * 3) { // 끊어진 전선의 푸른 전기 스파크
+    const x = g.pos.x + rand(-2, 2), y = g.mesh.position.y + rand(2, 8), z = g.pos.z + rand(-2, 2);
+    emit(FXF, { x, y, z, life: .08, s0: 3, s1: 6, c0: [.7, .85, 1], c1: [.4, .6, 1], frame: 3 });
+    for (let i = 0; i < 5; i++) spark(x, y, z, rand(15, 35), .3, rand(.2, .45), [.75, .88, 1]);
+  }
+  if ((g.type === 'tank' || g.type === 'sam') && age < 14 && Math.random() < dt * .6) { // 산발적인 탄약 유폭
+    const x = g.pos.x + rand(-2, 2), y = g.mesh.position.y + rand(1, 3), z = g.pos.z + rand(-2, 2);
+    emit(FXF, { x, y, z, life: .1, s0: 4, s1: 10, c0: [1, .9, .6], c1: [1, .5, .15], frame: 3 });
+    for (let i = 0; i < 6; i++) spark(x, y, z, rand(30, 70), .8, rand(.4, .9), [1, .75, .35]);
+  }
+}
 function smoke(pos, size, life, color, alpha) {
   spawnP(pos, _pv.set(rand(-1, 1), rand(0, 2), rand(-1, 1)), life || 2, size, size * 4, color || 0xdddddd, alpha || .6, false);
 }
 function resetFX() {
   for (const s of [FXF, FXS]) for (const p of s.P) p.life = 0;
   sparks.length = 0; debris.length = 0; debMesh.count = 0; pendingShake.length = 0; flashFx = 0; WFX.gunFlash = WFX.gunVib = WFX.launchFlash = 0; resetHitFx();
-  for (const pool of [rings, glows, scorches]) for (const o of pool) o.m.visible = false;
+  for (const pool of [rings, glows, scorches, craters]) for (const o of pool) o.m.visible = false;
 }
 function updateFX(dt) {
   updatePS(FXF, dt); updatePS(FXS, dt);
@@ -2019,8 +2130,7 @@ function wreckGround(g) {
   if (g.type === 'tank') { p.tur.position.y += .45; p.tur.position.x += rand(-1.2, 1.2); p.tur.rotation.z = rand(-.45, .45); p.tur.rotation.x = rand(-.25, .25); }
   else if (g.type === 'aaa') { p.barrel.rotation.x = -.12; p.tur.rotation.z = .1; }
   else if (g.type === 'sam') { p.barrel.rotation.x = .05; p.tur.rotation.z = .22; }
-  else if (g.type === 'radar') { p.dish.rotation.z = .9; p.dish.position.y -= 3.5; }
-  else for (const c of g.mesh.children) if (c.isMesh && !c.userData.pad) c.scale.y *= .35;
+  else setupCollapse(g);   // 레이더 안테나 넘어짐, 건물·연료 탱크 주저앉음 (애니메이션)
 }
 const GSPEC = {
   aaa: { hp: 40, score: 150, r: 6, name: '대공포' }, sam: { hp: 60, score: 250, r: 7, name: '지대공 미사일' },
@@ -2288,7 +2398,7 @@ function updateBullets(dt) {
     if (b.owner === 'player') {
       for (const e of enemies) if (e.alive && !e.underFire && segSphere(b.prev, b.pos, e.pos, 70)) e.underFire = 2;
       for (const e of enemies) if (e.alive && segSphere(b.prev, b.pos, e.pos, 11)) { e.hp -= b.dmg; dead = true; gunImpactFx(_wv.copy(e.pos).lerp(b.pos, .3), 'air', e.vel); if (e.hp <= 0) killFighter(e); break; }
-      if (!dead) for (const g of grounds) if (g.alive && segSphere(b.prev, b.pos, g.pos, g.r + 2)) { damageGround(g, b.dmg); dead = true; gunImpactFx(b.pos, 'tgt'); break; }
+      if (!dead) for (const g of grounds) if (g.alive && segSphere(b.prev, b.pos, g.pos, g.r + 2)) { damageGround(g, b.dmg); dead = true; targetHitFx(g, segEntry(b.prev, b.pos, g.pos, g.r * .85, _hitP)); break; }
     } else if (player.alive) {
       if (!b.flak && !b.cracked && segSphere(b.prev, b.pos, player.pos, 40)) { b.cracked = true; if (SND && SND.crackT < gameTime) { SND.crackT = gameTime + .05; snd({ dur: .04, f: 3200, type: 'highpass', g: .22, pan: panOf(b.pos) }); } }
       if (segSphere(b.prev, b.pos, player.pos, b.flak ? 10 : 9)) {
@@ -2394,7 +2504,7 @@ function damageGround(g, dmg) {
   g.hp -= dmg;
   if (g.hp <= 0) {
     g.alive = false; explosion(g.pos, g.type === 'fuel' ? 2.4 : g.type === 'bldg' ? 1.8 : 1.2);
-    wreckGround(g); g.smokeT = 0; g.burnT = 40; g.fireT = 0; groundSecondary(g);
+    wreckGround(g); g.smokeT = 0; g.burnT = g.burnMax = g.type === 'fuel' ? 70 : g.type === 'bldg' ? 55 : 40; g.fireT = 0; groundSecondary(g);
     const sp = GSPEC[g.type]; score += sp.score;
     showMsg(sp.name + ' 파괴 +' + sp.score, 1.8, '#5dff8a');
     if (player.gndTarget === g) { player.gndTarget = null; player.gndLockT = 0; }
@@ -2668,17 +2778,11 @@ function flareBreak() {
 const _gp = new V3();
 function updateGround(g, dt) {
   if (!g.alive) {
-    if (g.burnT > 0) {
-      g.burnT -= dt; g.smokeT -= dt; g.fireT -= dt;
-      const big = g.type === 'fuel' || g.type === 'bldg';
-      if (g.smokeT <= 0) { g.smokeT = big ? .18 : .25; spawnP(_gp.copy(g.pos).setY(g.mesh.position.y + 4), _pv.set(rand(-2, 2), rand(10, 16), rand(-2, 2)), 7, big ? 14 : 10, big ? 80 : 60, 0x2b2b2b, .55, false); }
-      if (g.burnT > 18 && g.fireT <= 0 && g.pos.distanceToSquared(player.pos) < 9000 * 9000) {
-        g.fireT = .07; const r = g.r * (big ? .5 : .3);
-        spawnP(_gp.set(g.pos.x + rand(-r, r), g.mesh.position.y + rand(.5, 2.5), g.pos.z + rand(-r, r)), _pv.set(rand(-1, 1), rand(4, 9), rand(-1, 1)), rand(.5, .9), big ? 4 : 2.5, big ? 10 : 6, Math.random() < .5 ? 0xff7a20 : 0xffb040, .9, true, 0, 1);
-      }
-    }
+    if (g.collapse) collapseStep(g, dt);
+    if (g.burnT > 0) burnFx(g, dt);
     return;
   }
+  { const mx = GSPEC[g.type].hp; if (g.hp < mx * .8) damageSmoke(g, 1 - g.hp / mx, dt); }   // 손상 단계별 연기·불꽃
   if (g.parts.dish) g.parts.dish.rotation.y += dt * 1.5;
   if (g.type !== 'aaa' && g.type !== 'sam' && g.type !== 'tank') return;
   _gp.copy(player.pos).sub(g.pos); const d = _gp.length();
@@ -3793,7 +3897,7 @@ function step(dt) {
 }
 buildAirbase(); buildCockpit(); setupGround(); resetPlayer();
 requestAnimationFrame(frame);
-window.__game = { player, get enemies() { return enemies; }, get grounds() { return grounds; }, get missiles() { return missiles; }, get state() { return state; }, get time() { return gameTime; }, startGame, action, keys, spawnFighter, startWave, killFighter, hitfx: { chutes, chunks, CRACKS, ejectSeat } };
+window.__game = { player, get enemies() { return enemies; }, get grounds() { return grounds; }, get missiles() { return missiles; }, get state() { return state; }, get time() { return gameTime; }, startGame, action, keys, spawnFighter, startWave, killFighter, hitfx: { chutes, chunks, CRACKS, ejectSeat, craters } };
 </script>
 </body>
 </html>
