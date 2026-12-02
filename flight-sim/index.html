@@ -1105,7 +1105,7 @@ function missileExhaust(m, dt) { // 화염 깜빡임, 원거리에서도 보이�
   const burning = m.lit && (m.burnT -= dt) > 0;
   if (fl) fl.visible = burning; if (gl) gl.visible = burning;
   if (!burning) return;
-  const big = m.kind === 'sam' ? 1.6 : m.kind === 'erad' ? 1.15 : 1;
+  const big = m.kind === 'sam' ? 1.6 : m.kind === 'erad' ? 1.15 : m.kind === 'mpad' ? .7 : 1;
   fl.scale.set(.85 * big * rand(.85, 1.15), .85 * big * rand(.85, 1.15), 5.5 * big * rand(.75, 1.2));
   const d = m.pos.distanceTo(camera.position), s = Math.max(3.2 * big, d * .0065) * rand(.82, 1.18); gl.scale.set(s, s, 1);
   const spacing = QUALITY >= 2 ? 4.5 : QUALITY === 1 ? 6.5 : 10;
@@ -1405,6 +1405,114 @@ function burnFx(g, dt) { // 파괴된 목표의 화재·연기 기둥 (연료는
     emit(FXF, { x, y, z, life: .1, s0: 4, s1: 10, c0: [1, .9, .6], c1: [1, .5, .15], frame: 3 });
     for (let i = 0; i < 6; i++) spark(x, y, z, rand(30, 70), .8, rand(.4, .9), [1, .75, .35]);
   }
+}
+// ---------------- 적 지상 부대 대응: 통합 방공망(조기경보 레이더 → 경계 → 교전), 지형 차폐, 레이더 파괴 시 약화,
+//                  SAM 2발 연속 발사·지휘 유도, 대공포 반응 지연·제압, 전차 기관총·분산 기동·연막, MANPADS, 공습 사이렌 ----------------
+const IADS = { alert: 0, detT: 0, radarDead: false, radarSee: false, losT: 0, attacked: false, manpads: 6, mpCd: 8, siren: null };
+function resetIADS() {
+  IADS.alert = 0; IADS.detT = 0; IADS.radarDead = false; IADS.radarSee = false; IADS.attacked = false; IADS.manpads = 6; IADS.mpCd = 8;
+  if (IADS.siren) { try { IADS.siren.o.forEach(o => o.stop()); } catch (e) { } IADS.siren = null; }
+}
+function losClear(a, b) { // 두 점 사이를 지형이 가리는지 (저고도로 산 뒤에 숨으면 레이더·사격이 끊김)
+  for (let i = 1; i < 10; i++) { const f = i / 10; if (terrainHeight(a.x + (b.x - a.x) * f, a.z + (b.z - a.z) * f) > a.y + (b.y - a.y) * f - 2) return false; }
+  return true;
+}
+function groundAttacked(g) { // 기지가 공격받음 → 교전 태세, 주변 대공포 제압·전차 분산
+  IADS.attacked = true;
+  suppressNear(g.pos, 260, 3.5, g.pos);
+}
+function suppressNear(pos, r, t, from) { // 가까운 폭발·탄착에 대공포 사수는 엄폐(사격 중단), 전차는 흩어짐
+  for (const g of grounds) {
+    if (!g.alive || (g.type !== 'aaa' && g.type !== 'tank')) continue;
+    const d = Math.hypot(g.pos.x - pos.x, g.pos.z - pos.z); if (d > r) continue;
+    g.supT = Math.max(g.supT || 0, t * (1 - d / r * .5));
+    if (g.type === 'tank') tankScatter(g, from || pos);
+  }
+}
+function tankScatter(g, from) { // 위협 반대 방향으로 흩어지며 연막탄 발사
+  if (g.flee > 1) return;
+  g.flee = rand(7, 11); g.spd = g.spd || 0;
+  const a = Math.atan2(g.pos.x - from.x, g.pos.z - from.z) + rand(-.7, .7); g.fleeDir = new V3(Math.sin(a), 0, Math.cos(a));
+  if (!g.smokeUsed || gameTime - g.smokeUsed > 25) { g.smokeUsed = gameTime; later(rand(.2, .6), () => { if (g.alive) popSmoke(g); }); }
+}
+function popSmoke(g) { // 연막탄: 포탑에서 부채꼴로 발사되어 짙은 흰 연막을 만듦
+  const yaw = g.mesh.rotation.y + (g.parts.tur ? g.parts.tur.rotation.y : 0), y0 = g.mesh.position.y + 2.5;
+  for (let i = 0; i < 6; i++) {
+    const a = yaw + Math.PI + (i - 2.5) * .3, sx = -Math.sin(a), sz = -Math.cos(a), x = g.pos.x + sx * 28, z = g.pos.z + sz * 28;
+    emit(FXF, { x: g.pos.x, y: y0, z: g.pos.z, life: .12, s0: 2, s1: 4, c0: [1, .9, .7], c1: [1, .6, .3], frame: 3 });
+    for (let k = 0; k < 4; k++) emit(FXS, { x: x + rand(-3, 3), y: terrainHeight(x, z) + rand(2, 5), z: z + rand(-3, 3), vx: sx * rand(1, 3), vy: rand(.5, 2), vz: sz * rand(1, 3), life: rand(14, 20),
+      s0: 8, s1: rand(34, 48), c0: [.92, .92, .9], c1: [.84, .84, .84], a: .82, frame: 2, drag: .5, buoy: .25, fin: .1, rs: rand(-.2, .2) });
+  }
+}
+function tankAI(g, dt, d, airborne) {
+  g.supT = Math.max(0, (g.supT || 0) - dt);
+  // 분산 기동: 지형을 따라 달리며 흙먼지를 일으킴
+  if (g.flee > 0) {
+    g.flee -= dt; g.spd = Math.min(9, (g.spd || 0) + 3 * dt);
+    const want = Math.atan2(g.fleeDir.x, g.fleeDir.z) + Math.PI;   // 차체 전방 = -z
+    let diff = want - g.mesh.rotation.y; diff = Math.atan2(Math.sin(diff), Math.cos(diff)); g.mesh.rotation.y += clamp(diff, -.8 * dt, .8 * dt);
+    const hx = -Math.sin(g.mesh.rotation.y), hz = -Math.cos(g.mesh.rotation.y), nx = g.pos.x + hx * g.spd * dt, nz = g.pos.z + hz * g.spd * dt, gh = groundHeight(nx, nz);
+    if (gh < WATER_Y + 1 || Math.hypot(nx, nz - BASE_Z) > 2600) { g.fleeDir.negate(); g.spd *= .5; }
+    else { g.pos.x = nx; g.pos.z = nz; g.pos.y = Math.max(0, gh) + 3; g.mesh.position.set(nx, Math.max(0, gh), nz); }
+    g.dustT = (g.dustT || 0) - dt;
+    if (g.dustT <= 0 && g.spd > 2) { g.dustT = .12; emit(FXS, { x: g.pos.x - hx * 4, y: g.mesh.position.y + .8, z: g.pos.z - hz * 4, vx: rand(-1, 1), vy: rand(.5, 1.5), vz: rand(-1, 1), life: rand(2.5, 4), s0: 3, s1: rand(9, 14), c0: [.62, .56, .46], c1: [.7, .66, .6], a: .55, frame: 2, drag: .8 }); }
+  } else g.spd = Math.max(0, (g.spd || 0) - 4 * dt);
+  // 대공 기관총(12.7mm): 저고도로 가까이 오면 짧게 끊어 사격
+  g.mgCd = (g.mgCd || 0) - dt;
+  if (!airborne || d > 1300 || player.agl > 700 || IADS.alert < 1 || g.supT > 0 || !g.los) return;
+  if (g.mgN > 0) {
+    g.mgT -= dt; if (g.mgT > 0) return; g.mgT = .09; g.mgN--;
+    const tur = g.parts.tur; tur.updateMatrixWorld(); const mz = tur.getWorldPosition(_tgt); mz.y += 1.7;
+    const t = d / 880; _aim.copy(player.pos).addScaledVector(player.vel, t).sub(mz).normalize().add(_pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(.045)).normalize();
+    fireBullet(mz, _aim, 880, null, 'enemy', 1, 0xffd070, t + .3, false, g.mgN % 2 === 0);
+    muzzleFx(mz, _wv2.set(0, 0, 0), dt, .8, false);
+  } else if (g.mgCd <= 0) { g.mgN = 8; g.mgT = 0; g.mgCd = rand(1.6, 3); }
+}
+function updateIADS(dt) {
+  const P = player, air = P.alive && !P.onGround && state === 'play';
+  const radar = grounds.find(g => g.type === 'radar');
+  if (radar && !radar.alive && !IADS.radarDead) { IADS.radarDead = true; IADS.radarSee = false; showMsg('적 조기경보 레이더 파괴 — 방공망 약화', 3, '#5dff8a'); }
+  const dBase = Math.hypot(P.pos.x, P.pos.z - BASE_Z);
+  let seen = false;
+  if (air) {
+    if (radar && radar.alive) { IADS.losT -= dt; if (IADS.losT <= 0) { IADS.losT = .3; IADS.radarSee = P.pos.distanceTo(radar.pos) < 26000 && (P.agl ?? 1e4) > 60 && losClear(_wa.copy(radar.pos).setY(radar.pos.y + 12), P.pos); } seen = IADS.radarSee; }
+    if (dBase < 5000) seen = true;   // 육안·청음 관측
+  } else IADS.radarSee = false;
+  IADS.detT = seen ? IADS.detT + dt : Math.max(0, IADS.detT - dt * .2);
+  const prev = IADS.alert;
+  if (IADS.detT > 1.5 && IADS.alert < 1) IADS.alert = 1;
+  if (air && IADS.alert >= 1 && (dBase < 12000 || IADS.attacked)) IADS.alert = 2;
+  if (IADS.attacked && IADS.alert < 2) IADS.alert = 2;
+  if (IADS.alert !== prev) showMsg(IADS.alert === 1 ? '적 조기경보 레이더 탐지 — 방공망 경계 태세' : '적 기지 공습 경보 — 방공망 교전 개시', 2.6, '#ffcc40');
+  updateManpads(dt); updateSiren();
+}
+function updateManpads(dt) { // 휴대용 대공미사일: 기지 주변 숨은 사수, 저고도·근거리에서만, 발사 전 경보 없음(적외선 수동 추적)
+  IADS.mpCd -= dt;
+  const P = player;
+  if (IADS.alert < 2 || IADS.manpads <= 0 || IADS.mpCd > 0 || !P.alive || P.onGround) return;
+  const dBase = Math.hypot(P.pos.x, P.pos.z - BASE_Z);
+  if (dBase > 3500 || (P.agl ?? 1e4) > 1800 || (P.agl ?? 0) < 30) return;
+  const a = rand(0, 6.28), r = rand(400, 1600), x = Math.sin(a) * r, z = BASE_Z + Math.cos(a) * r, gy = groundHeight(x, z);
+  IADS.mpCd = 1;
+  if (gy < WATER_Y + .5) return;
+  const pos = new V3(x, gy + 1.5, z);
+  if (pos.distanceTo(P.pos) > 3800 || !losClear(pos, P.pos)) return;
+  IADS.manpads--; IADS.mpCd = rand(9, 16);
+  const dir = _wa.copy(P.pos).addScaledVector(P.vel, 1.2).sub(pos).normalize();
+  launchMissile('enemy', 'mpad', pos, dir, 30, P);
+  for (let i = 0; i < 6; i++) emit(FXS, { x, y: gy + 1.5, z, vx: -dir.x * rand(4, 12) + rand(-2, 2), vy: rand(.5, 3), vz: -dir.z * rand(4, 12) + rand(-2, 2), life: rand(2.5, 4), s0: 2, s1: rand(8, 13), c0: [.9, .9, .88], c1: [.78, .78, .78], a: .6, frame: 2, drag: 1.5 });
+  showMsg('MANPADS 발사 — 적외선 미사일 접근!', 2, '#ff6a50');
+}
+function updateSiren() { // 기지 공습 사이렌: 기지에 가까울수록 크게
+  if (!AC || !SND) return;
+  const want = IADS.alert >= 2 && state === 'play', d = Math.hypot(player.pos.x, player.pos.z - BASE_Z), vol = want ? (clamp(1 - d / 9000, 0, 1) ** 2) * .16 : 0;
+  if (vol > .002 && !IADS.siren) {
+    const g = AC.createGain(); g.gain.value = 0; const f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 1600; f.connect(g); g.connect(extBus);
+    const lfo = AC.createOscillator(); lfo.frequency.value = .12; const os = [lfo];
+    for (const [base, depth] of [[460, 200], [575, 250]]) { const o = AC.createOscillator(); o.type = 'sawtooth'; o.frequency.value = base; const lg = AC.createGain(); lg.gain.value = depth; lfo.connect(lg); lg.connect(o.frequency); o.connect(f); o.start(); os.push(o); }
+    lfo.start(); IADS.siren = { g, o: os };
+  }
+  if (IADS.siren) IADS.siren.g.gain.setTargetAtTime(vol, AC.currentTime, .4);
 }
 function smoke(pos, size, life, color, alpha) {
   spawnP(pos, _pv.set(rand(-1, 1), rand(0, 2), rand(-1, 1)), life || 2, size, size * 4, color || 0xdddddd, alpha || .6, false);
@@ -2167,6 +2275,7 @@ function buildBaseArea() {
   m.rotation.x = -Math.PI / 2; m.position.set(0, .03, BASE_Z); scene.add(m); return m;
 }
 function setupGround() {
+  resetIADS();
   if (!baseArea) baseArea = buildBaseArea();
   for (const o of grounds) scene.remove(o.mesh);
   grounds = [];
@@ -2409,7 +2518,7 @@ function updateBullets(dt) {
     if (!dead && b.pos.y <= terrainHeight(b.pos.x, b.pos.z)) {
       dead = true;
       if (groundHeight(b.pos.x, b.pos.z) < WATER_Y) { b.pos.y = WATER_Y; gunImpactFx(b.pos, 'water'); }
-      else { b.pos.y = terrainHeight(b.pos.x, b.pos.z); if (!b.flak) gunImpactFx(b.pos, 'dirt'); }
+      else { b.pos.y = terrainHeight(b.pos.x, b.pos.z); if (!b.flak) gunImpactFx(b.pos, 'dirt'); if (b.owner === 'player') suppressNear(b.pos, 30, 2, player.pos); }
     }
     if (!dead && b.life <= 0) {
       dead = true;
@@ -2439,11 +2548,12 @@ const MSPEC = {
   agm: { speed: 520, accel: 320, turn: 1.8, life: 25, color: 0xd8d0a0, prox: 0, dmg: 120, burn: 7 },
   sam: { speed: 470, accel: 160, turn: 1.25, life: 16, color: 0xe8e8d8, prox: 20, dmg: 35, burn: 9 },
   eaam: { speed: 420, accel: 200, turn: 1.45, life: 10, color: 0xcccccc, prox: 18, dmg: 34, burn: 5 },
-  erad: { speed: 640, accel: 260, turn: 1.0, life: 26, color: 0xe4e4e0, prox: 26, dmg: 38, burn: 7.5 }
+  erad: { speed: 640, accel: 260, turn: 1.0, life: 26, color: 0xe4e4e0, prox: 26, dmg: 38, burn: 7.5 },
+  mpad: { speed: 600, accel: 380, turn: 1.7, life: 7, color: 0xb9c0b0, prox: 12, dmg: 26, burn: 2.6 }   // 휴대용 대공미사일
 };
 function launchMissile(owner, kind, pos, dir, inheritSpeed, target) {
   const sp = MSPEC[kind];
-  const mesh = buildMissile(sp.color); scene.add(mesh);
+  const mesh = buildMissile(sp.color); scene.add(mesh); if (kind === 'mpad') mesh.scale.setScalar(.55);
   const m = { owner, kind, pos: pos.clone(), dir: dir.clone().normalize(), speed: inheritSpeed + 20, maxSpeed: sp.speed + (owner === 'player' ? inheritSpeed * .3 : 0),
     accel: sp.accel, turn: sp.turn, life: sp.life, target, mesh, smokeT: 0, prev: pos.clone(), boost: owner === 'player' && kind !== 'sam' ? .35 : 0, warned: false,
     burnT: sp.burn, lit: false, trailD: 0 };
@@ -2493,6 +2603,7 @@ function updateMissile(m, dt) {
   }
 }
 function areaDamage(pos, radius, dmg) {
+  suppressNear(pos, radius * 3 + 60, 4.5);
   for (const g of grounds) {
     if (!g.alive) continue;
     const d = Math.hypot(g.pos.x - pos.x, g.pos.z - pos.z) - g.r * .6;
@@ -2501,8 +2612,10 @@ function areaDamage(pos, radius, dmg) {
 }
 function damageGround(g, dmg) {
   if (!g.alive) return;
-  g.hp -= dmg;
+  g.hp -= dmg; groundAttacked(g);
+  if (g.type === 'tank') tankScatter(g, player.pos);
   if (g.hp <= 0) {
+    if (g.msls) for (const m of g.msls) if (!m.dead && m.target === player) { m.target = null; m.lost = true; showMsg('SAM 사이트 파괴 — 미사일 유도 상실', 2, '#5dff8a'); }
     g.alive = false; explosion(g.pos, g.type === 'fuel' ? 2.4 : g.type === 'bldg' ? 1.8 : 1.2);
     wreckGround(g); g.smokeT = 0; g.burnT = g.burnMax = g.type === 'fuel' ? 70 : g.type === 'bldg' ? 55 : 40; g.fireT = 0; groundSecondary(g);
     const sp = GSPEC[g.type]; score += sp.score;
@@ -2797,10 +2910,15 @@ function updateGround(g, dt) {
     const ob = g.type === 'tank' ? g.parts.gun : g.parts.barrel;
     ob.rotation.x += clamp(el - ob.rotation.x, -dt * .8, dt * .8);
   }
-  if (g.type === 'tank') return;
+  if (g.type === 'tank') { g.losT = (g.losT || 0) - dt; if (g.losT <= 0) { g.losT = .3; g.los = d < 1500 && losClear(_wd.copy(g.pos).setY(g.pos.y + 1), player.pos); } tankAI(g, dt, d, airborne); return; }
   g.cd -= dt;
+  g.losT = (g.losT || 0) - dt; if (g.losT <= 0) { g.losT = .25; g.los = d < 12000 && losClear(_wd.copy(g.pos).setY(g.pos.y + 3), player.pos); }   // 지형 차폐
   if (g.type === 'aaa') {
-    if (airborne && d < 3600) {
+    g.supT = Math.max(0, (g.supT || 0) - dt);   // 제압: 가까운 탄착·폭발에 사수가 엄폐
+    const engage = airborne && d < 3600 && g.los && g.supT <= 0;
+    g.engT = engage ? (g.engT || 0) + dt : Math.max(0, (g.engT || 0) - dt * .5);   // 처음 발견 후 사수 반응 시간 (경계 태세일수록 빠름)
+    const disp = IADS.radarDead ? .05 : IADS.alert >= 2 ? .028 : .036;          // 레이더 사격통제가 없으면 광학 조준으로 부정확
+    if (engage && g.engT > (IADS.alert >= 2 ? .5 : IADS.alert === 1 ? 1.4 : 2.6)) {
       if (g.burst > 0) {
         g.fireT -= dt;
         if (g.fireT <= 0) {
@@ -2808,7 +2926,7 @@ function updateGround(g, dt) {
           g.mesh.updateMatrixWorld(); const muzzle = g.parts.muzzle.getWorldPosition(_tgt);
           let t = d / 850; _aim.copy(player.pos).addScaledVector(player.vel, t);
           t = _aim.distanceTo(muzzle) / 850; _aim.copy(player.pos).addScaledVector(player.vel, t);
-          _aim.sub(muzzle).normalize().add(_pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(.032)).normalize();
+          _aim.sub(muzzle).normalize().add(_pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(disp)).normalize();
           fireBullet(muzzle, _aim, 850, null, 'enemy', 4, 0xff7a30, t + rand(-.15, .2), true);
           muzzleFx(muzzle, _wv2.set(0, 0, 0), dt, 1.6, false);
           if (g.burst % 2 === 0) emit(FXS, { x: muzzle.x, y: muzzle.y, z: muzzle.z, vx: _aim.x * 6 + rand(-1, 1), vy: _aim.y * 6 + 1.5, vz: _aim.z * 6 + rand(-1, 1), life: rand(1.6, 2.4), s0: 1.5, s1: rand(6, 9), c0: [.6, .59, .56], c1: [.75, .75, .74], a: .45, frame: 2, drag: 1.5 });
@@ -2816,22 +2934,27 @@ function updateGround(g, dt) {
       } else if (g.cd <= 0) { g.burst = 10; g.cd = rand(2.8, 4.5); }
     }
   } else {
-    const canSee = airborne && d < 10000 && player.pos.y > 150 + terrainHeight(player.pos.x, player.pos.z);
+    g.msls = (g.msls || []).filter(m => !m.dead);
+    const rng = IADS.radarDead ? 6500 : 10000, need = IADS.radarDead ? 4.5 : IADS.alert >= 2 ? 2.5 : 4;
+    const canSee = IADS.alert >= 1 && airborne && d < rng && (player.agl ?? 1e4) > 150 && g.los;   // 경계 태세에서만 추적 레이더 가동
     if (canSee) { g.lockT += dt; } else g.lockT = Math.max(0, g.lockT - dt * 2);
+    g.trackLost = canSee ? 0 : (g.trackLost || 0) + dt;   // 지휘 유도: 사이트가 표적을 놓치면 비행 중인 미사일도 유도 상실
+    if (g.trackLost > 1.2) for (const m of g.msls) if (m.target === player) { m.target = null; m.lost = true; showMsg('SAM 유도 상실 — 레이더 추적 끊김', 1.8, '#5dff8a'); }
     if (g.active && (g.active.dead)) g.active = null;
-    if (g.lockT > 2.5 && g.cd <= 0 && !g.active) {
-      g.cd = rand(12, 16);
+    const inAir = missiles.reduce((n, m) => n + (m.kind === 'sam' && !m.dead && m.target === player ? 1 : 0), 0);   // 방공망 사격 통제: 동시에 날아가는 SAM 수 제한
+    if (g.lockT > need && g.cd <= 0 && g.msls.length < 2 && d > 1500 && inAir < (IADS.radarDead ? 2 : 3)) {
+      g.salvo = (g.salvo || 0) + 1; g.cd = g.salvo % 2 ? 1.6 : rand(13, 17);   // 2발 연속 발사 후 재장전
       g.mesh.updateMatrixWorld();
       const p = g.parts.launch.getWorldPosition(_tgt).clone();
       const dir = g.parts.barrel.getWorldDirection(_pv).negate().clone();
-      g.active = launchMissile('enemy', 'sam', p, dir, 60, player);
+      g.active = launchMissile('enemy', 'sam', p, dir, 60, player); g.active.site = g; g.msls.push(g.active);
       // 부스터 후폭풍: 지면을 따라 퍼지는 먼지·연기 + 섬광
       const gy0 = g.mesh.position.y + 1.5, nb = QUALITY >= 1 ? 20 : 10;
       for (let i = 0; i < nb; i++) { const a = rand(0, 6.28), v = rand(10, 30);
         emit(FXS, { x: g.pos.x + Math.cos(a) * 2, y: gy0, z: g.pos.z + Math.sin(a) * 2, vx: Math.cos(a) * v, vy: rand(1, 5), vz: Math.sin(a) * v, life: rand(3.5, 5.5), s0: 6, s1: rand(22, 34), c0: [.93, .91, .87], c1: [.74, .72, .68], a: .65, frame: 2, drag: 1.4, buoy: .8, rs: rand(-.5, .5) }); }
       emit(FXF, { x: p.x, y: p.y, z: p.z, life: .3, s0: 12, s1: 30, c0: [1, .9, .6], c1: [1, .5, .15], frame: 3 });
       emit(FXF, { x: g.pos.x, y: gy0, z: g.pos.z, life: .6, s0: 16, s1: 26, c0: [1, .6, .25], c1: [.6, .2, .05], frame: 0, a: .6 });
-      showMsg('지대공 미사일 발사 경보!', 1.8, '#ff6a50');
+      showMsg(g.salvo % 2 ? '지대공 미사일 발사 경보!' : '지대공 미사일 2발째 발사!', 1.8, '#ff6a50');
     }
   }
 }
@@ -3477,7 +3600,8 @@ function drawPCD(c) {
     const sym = (p, t, col, ring, inner) => { const b = Math.atan2(p.x - pl.pos.x, -(p.z - pl.pos.z)) - hdgR, r = inner ? R * .28 : R * .72, x = cx + Math.sin(b) * r, y = cy - Math.cos(b) * r;
       pcdText(g, t, x, y, col, 14, 'center'); if (ring) { g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 10, 0, 7); g.stroke(); g.lineWidth = 1; } };
     for (const gt of grounds) { if (!gt.alive) continue; const d = gt.pos.distanceTo(pl.pos);
-      if (gt.type === 'sam' && d < 12000) { const lk = gt.lockT > .3; sym(gt.pos, 'S', lk ? PCR : PCA, lk && blink, false); list.push([lk ? 0 : 2, (lk ? 'S SAM TRK  ' : 'S SAM SRCH ') + (d / 1000).toFixed(1), lk ? PCR : PCA]); }
+      if (gt.type === 'radar' && IADS.radarSee) { sym(gt.pos, 'EW', PCA, false, false); list.push([2.5, 'E EW RADAR ' + (d / 1000).toFixed(1), PCA]); }
+      else if (gt.type === 'sam' && d < 12000 && IADS.alert >= 1) { const lk = gt.lockT > .3; sym(gt.pos, 'S', lk ? PCR : PCA, lk && blink, false); list.push([lk ? 0 : 2, (lk ? 'S SAM TRK  ' : 'S SAM SRCH ') + (d / 1000).toFixed(1), lk ? PCR : PCA]); }
       else if (gt.type === 'aaa' && d < 5000) { sym(gt.pos, 'A', PCA, false, true); list.push([3, 'A AAA      ' + (d / 1000).toFixed(1), PCA]); } }
     for (const e of enemies) if (e.alive) { const d = e.pos.distanceTo(pl.pos); if (d < 15000) { sym(e.pos, '^', '#ff7060', false, false); list.push([1, '^ FTR ' + e.sk.label + ' ' + (d / 1000).toFixed(1), '#ff7060']); } }
     for (const m of missiles) if (m.owner !== 'player' && m.target === pl) { if (blink) sym(m.pos, 'M', PCR, true, true); list.push([-1, 'M MISSILE  ' + (m.pos.distanceTo(pl.pos) / 1000).toFixed(1), PCR]); }
@@ -3885,6 +4009,7 @@ function step(dt) {
   updatePlayer(dt);
   for (const e of enemies) updateFighter(e, dt);
   enemies = enemies.filter(e => !e.dead);
+  updateIADS(dt);
   for (const g of grounds) updateGround(g, dt);
   for (const m of missiles) updateMissile(m, dt);
   missiles = missiles.filter(m => !m.dead);
@@ -3897,7 +4022,7 @@ function step(dt) {
 }
 buildAirbase(); buildCockpit(); setupGround(); resetPlayer();
 requestAnimationFrame(frame);
-window.__game = { player, get enemies() { return enemies; }, get grounds() { return grounds; }, get missiles() { return missiles; }, get state() { return state; }, get time() { return gameTime; }, startGame, action, keys, spawnFighter, startWave, killFighter, hitfx: { chutes, chunks, CRACKS, ejectSeat, craters } };
+window.__game = { player, get enemies() { return enemies; }, get grounds() { return grounds; }, get missiles() { return missiles; }, get state() { return state; }, get time() { return gameTime; }, startGame, action, keys, spawnFighter, startWave, killFighter, hitfx: { chutes, chunks, CRACKS, ejectSeat, craters }, IADS, damageGround, areaDamage };
 </script>
 </body>
 </html>
