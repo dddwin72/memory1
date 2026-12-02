@@ -141,6 +141,7 @@ const cockpitScene = new THREE.Scene();
 const cockpitCam = new THREE.PerspectiveCamera(FOV, 1, 0.03, 10);
 const cpHemi = new THREE.HemisphereLight(0xc8dcff, 0x2a2a28, .7); cockpitScene.add(cpHemi);
 const cpSun = new THREE.DirectionalLight(0xfff3dd, .8); cockpitScene.add(cpSun); cockpitScene.add(cpSun.target);
+const cpFlash = new THREE.PointLight(0xffa850, 0, 5, 1.2); cpFlash.position.set(.65, -.12, -1.3); cockpitScene.add(cpFlash);   // 총구·모터 섬광이 조종석을 비춤
 cockpitScene.add(new THREE.AmbientLight(0x50565c, .45));
 let W = 0, H = 0, DPR = 1, FPX = 1;
 function resize() {
@@ -902,7 +903,7 @@ function makePS(max, additive) {
   const P = []; for (let i = 0; i < max; i++) P.push({ life: 0 });
   return { geo, arr, mat, P, max, idx: 0 };
 }
-const FXF = makePS(2600, true), FXS = makePS(3400, false);
+const FXF = makePS(3200, true), FXS = makePS(7000, false);
 function emit(sys, o) { // o: x,y,z vx,vy,vz life s0 s1 c0 c1 a frame rot rs drag buoy grav fin
   const p = sys.P[sys.idx]; sys.idx = (sys.idx + 1) % sys.max;
   p.x = o.x; p.y = o.y; p.z = o.z; p.vx = o.vx || 0; p.vy = o.vy || 0; p.vz = o.vz || 0;
@@ -930,7 +931,7 @@ function updatePS(sys, dt) {
     A.palpha[n] = p.a * (p.fin ? Math.min(1, t / p.fin) : 1) * (1 - t) * (1 - t * .3);
     A.prot[n] = p.rot; A.pframe[n] = p.frame; n++;
   }
-  for (const k in A) sys.geo.attributes[k].needsUpdate = true;
+  for (const k in A) { const at = sys.geo.attributes[k]; at.updateRange.offset = 0; at.updateRange.count = Math.max(1, n) * at.itemSize; at.needsUpdate = true; }   // 살아있는 구간만 업로드
   sys.geo.setDrawRange(0, n);
   sys.mat.uniforms.scale.value = FPX * renderer.getPixelRatio();
 }
@@ -1041,12 +1042,91 @@ function flakPuff(pos) {
   for (let i = 0; i < 5; i++) emit(FXS, { x: pos.x + rand(-2, 2), y: pos.y + rand(-2, 2), z: pos.z + rand(-2, 2), vx: rand(-5, 5), vy: rand(-2, 4), vz: rand(-5, 5), life: rand(3, 5), s0: 6, s1: rand(22, 34), c0: [.06, .06, .06], c1: [.3, .3, .3], a: .85, frame: 2, drag: 1.5, rs: rand(-.5, .5) });
   for (let i = 0; i < 6; i++) spark(pos.x, pos.y, pos.z, 60, 0, .35, [1, .75, .4]);
 }
+// ---------------- 무기 발사 효과: 총구 섬광, 예광탄, 로켓 화염·연기 궤적, 플레어, 발사 후폭풍 ----------------
+const WFX = { gunFlash: 0, gunVib: 0, launchFlash: 0 };
+const _wv = new V3(), _wv2 = new V3();
+const FLAME_TEX = (() => { // 로켓 모터 화염: 노즐 쪽은 희고 뜨겁고, 꼬리로 갈수록 주황→투명
+  const c = document.createElement('canvas'); c.width = 64; c.height = 256; const g = c.getContext('2d'), img = g.createImageData(64, 256);
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 64; x++) {
+    const t = y / 255, r = Math.abs(x - 31.5) / 32, w = .14 + .5 * Math.sqrt(t) * (1 - .45 * t);
+    const core = Math.exp(-((r / w) ** 2) * 3) * (1 - t) ** 1.25 * Math.min(1, t * 25 + .35), k = (y * 64 + x) * 4;
+    img.data[k] = 255; img.data[k + 1] = 255 * (1 - .52 * t ** .7); img.data[k + 2] = 255 * (1 - t) ** 2.5 * .85; img.data[k + 3] = 255 * clamp(core * 1.3, 0, 1);
+  }
+  g.putImageData(img, 0, 0); return new THREE.CanvasTexture(c);
+})();
+const FLAME_GEO = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(0, 0, .5);
+const FLAME_MAT = new THREE.MeshBasicMaterial({ map: FLAME_TEX, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+function addFlame(g, z) { // 십자로 교차한 화염 판 2장
+  const fl = new THREE.Group(); fl.position.z = z;
+  const a = new THREE.Mesh(FLAME_GEO, FLAME_MAT), b = new THREE.Mesh(FLAME_GEO, FLAME_MAT); b.rotation.z = Math.PI / 2;
+  fl.add(a, b); fl.visible = false; g.add(fl); return fl;
+}
+function muzzleFx(p, v, dt, big, smokeOn) { // 총구 섬광 (총구를 따라 움직이도록 발사체 속도 상속)
+  const x = p.x - v.x * dt, y = p.y - v.y * dt, z = p.z - v.z * dt;
+  const lf = Math.max(.045, dt * 1.6);   // 프레임이 느려도 최소 한 번은 그려지도록
+  emit(FXF, { x, y, z, vx: v.x, vy: v.y, vz: v.z, life: lf, s0: rand(2, 3.2) * big, s1: rand(3.4, 4.8) * big, c0: [1, .93, .72], c1: [1, .55, .2], frame: 3, a: .95 });
+  emit(FXF, { x, y, z, vx: v.x, vy: v.y, vz: v.z, life: lf * 1.5, s0: 4 * big, s1: 6 * big, c0: [1, .62, .25], c1: [.8, .25, .05], frame: 0, a: .45 });
+  if (smokeOn) emit(FXS, { x, y, z, vx: v.x * .86 + rand(-2, 2), vy: v.y * .86 + rand(-1, 2), vz: v.z * .86 + rand(-2, 2), life: rand(.7, 1.1), s0: .8 * big, s1: rand(5, 8) * big,
+    c0: [.72, .71, .69], c1: [.86, .86, .86], a: .3, frame: 2, rs: rand(-1, 1) });
+}
+function gunImpactFx(pos, kind, hostVel) { // kind: 'air' 기체 명중, 'tgt' 지상 목표 명중, 'dirt' 지면, 'water' 수면
+  const X = pos.x, Y = pos.y, Z = pos.z, near = pos.distanceTo(player.pos) < 3500;
+  if (kind === 'water') {
+    emit(FXS, { x: X, y: WATER_Y, z: Z, vx: rand(-1, 1), vy: rand(9, 15), vz: rand(-1, 1), life: rand(.9, 1.3), s0: 1, s1: 5, c0: [.95, .97, .98], c1: [.9, .93, .95], a: .8, frame: 2, grav: 9 });
+    if (near) emit(FXS, { x: X, y: WATER_Y, z: Z, vx: rand(-2, 2), vy: rand(2, 4), vz: rand(-2, 2), life: rand(1.2, 1.8), s0: 2, s1: 7, c0: [.92, .95, .97], a: .5, frame: 2, drag: 1 });
+    return;
+  }
+  if (kind === 'dirt') {
+    emit(FXF, { x: X, y: Y + .5, z: Z, life: .05, s0: 2, s1: 4, c0: [1, .85, .55], c1: [1, .5, .2], frame: 3, a: .8 });
+    emit(FXS, { x: X, y: Y, z: Z, vx: rand(-2, 2), vy: rand(8, 14), vz: rand(-2, 2), life: rand(.8, 1.2), s0: 1, s1: rand(4, 6), c0: [.42, .36, .27], c1: [.55, .5, .42], a: .85, frame: 2, grav: 10 });
+    if (near) emit(FXS, { x: X, y: Y + 1, z: Z, vx: rand(-1.5, 1.5), vy: rand(1, 3), vz: rand(-1.5, 1.5), life: rand(1.6, 2.4), s0: 2.5, s1: rand(9, 13), c0: [.6, .54, .44], c1: [.68, .64, .58], a: .5, frame: 2, drag: 1.2 });
+    return;
+  }
+  const v = hostVel || _wv2.set(0, 0, 0);
+  emit(FXF, { x: X, y: Y, z: Z, vx: v.x, vy: v.y, vz: v.z, life: .08, s0: 3, s1: 8, c0: [1, .95, .75], c1: [1, .6, .2], frame: 3 });
+  if (near) for (let i = 0; i < 3; i++) spark(X, Y, Z, 45, .3, rand(.25, .5), [1, .82, .45]);
+  if (Math.random() < .5) emit(FXS, { x: X, y: Y, z: Z, vx: v.x * .7 + rand(-2, 2), vy: v.y * .7 + rand(0, 2), vz: v.z * .7 + rand(-2, 2), life: rand(.8, 1.3), s0: 1.5, s1: rand(5, 8), c0: [.2, .19, .18], c1: [.4, .4, .4], a: .55, frame: 2 });
+}
+function missileIgnite(m) { // 모터 점화: 섬광 + 배기 후폭풍 구름
+  const big = m.kind === 'sam' ? 1.7 : 1, X = m.pos.x - m.dir.x * 1.6, Y = m.pos.y - m.dir.y * 1.6, Z = m.pos.z - m.dir.z * 1.6;
+  emit(FXF, { x: X, y: Y, z: Z, life: .14, s0: 6 * big, s1: 15 * big, c0: [1, .96, .82], c1: [1, .6, .2], frame: 3 });
+  emit(FXF, { x: X, y: Y, z: Z, life: .3, s0: 8 * big, s1: 12 * big, c0: [1, .7, .3], c1: [.7, .25, .05], frame: 0, a: .7 });
+  const n = Math.round((QUALITY >= 1 ? 8 : 4) * big);
+  for (let i = 0; i < n; i++) {
+    const s = rand(8, 40) * big;
+    emit(FXS, { x: X + rand(-1, 1), y: Y + rand(-1, 1), z: Z + rand(-1, 1), vx: -m.dir.x * s + rand(-6, 6), vy: -m.dir.y * s + rand(-4, 6), vz: -m.dir.z * s + rand(-6, 6),
+      life: rand(2.5, 4.2) * big, s0: 2 * big, s1: rand(10, 17) * big, c0: [.96, .96, .95], c1: [.8, .8, .82], a: .62, frame: 2, drag: 2.2, buoy: .5, rs: rand(-.6, .6) });
+  }
+  if (m.owner === 'player') { WFX.launchFlash = 1; shake = Math.max(shake, .22); }
+}
+function missileExhaust(m, dt) { // 화염 깜빡임, 원거리에서도 보이는 모터 불빛, 이동 거리 기준 연기 궤적
+  const fl = m.mesh.userData.flame, gl = m.mesh.userData.glow;
+  if (!m.lit && m.boost <= 0) { m.lit = true; missileIgnite(m); }
+  const burning = m.lit && (m.burnT -= dt) > 0;
+  if (fl) fl.visible = burning; if (gl) gl.visible = burning;
+  if (!burning) return;
+  const big = m.kind === 'sam' ? 1.6 : m.kind === 'erad' ? 1.15 : 1;
+  fl.scale.set(.85 * big * rand(.85, 1.15), .85 * big * rand(.85, 1.15), 5.5 * big * rand(.75, 1.2));
+  const d = m.pos.distanceTo(camera.position), s = Math.max(3.2 * big, d * .0065) * rand(.82, 1.18); gl.scale.set(s, s, 1);
+  const spacing = QUALITY >= 2 ? 4.5 : QUALITY === 1 ? 6.5 : 10;
+  m.trailD += m.speed * dt;
+  let n = Math.floor(m.trailD / spacing); m.trailD -= n * spacing; n = Math.min(n, 24);
+  for (let i = 0; i < n; i++) {
+    const f = (i + 1) / n; _wv.lerpVectors(m.prev, m.pos, f).addScaledVector(m.dir, -3.5);
+    emit(FXS, { x: _wv.x, y: _wv.y, z: _wv.z, vx: rand(-1.5, 1.5), vy: rand(-1, 1.5), vz: rand(-1.5, 1.5), life: rand(4.5, 6.5) * (m.kind === 'sam' ? 1.3 : 1),
+      s0: 3 * big, s1: rand(18, 27) * big, c0: [.97, .97, .96], c1: [.74, .75, .78], a: .55, frame: 2, drag: .5, buoy: .4, rs: rand(-.3, .3) });
+  }
+}
+function updateWFX(dt) {
+  WFX.gunFlash = Math.max(0, WFX.gunFlash - dt * 28); WFX.gunVib = Math.max(0, WFX.gunVib - dt * 2.5); WFX.launchFlash = Math.max(0, WFX.launchFlash - dt * 4);
+  cpFlash.intensity = WFX.gunFlash * 1.8 + WFX.launchFlash * 1.4;
+}
 function smoke(pos, size, life, color, alpha) {
   spawnP(pos, _pv.set(rand(-1, 1), rand(0, 2), rand(-1, 1)), life || 2, size, size * 4, color || 0xdddddd, alpha || .6, false);
 }
 function resetFX() {
   for (const s of [FXF, FXS]) for (const p of s.P) p.life = 0;
-  sparks.length = 0; debris.length = 0; debMesh.count = 0; pendingShake.length = 0; flashFx = 0;
+  sparks.length = 0; debris.length = 0; debMesh.count = 0; pendingShake.length = 0; flashFx = 0; WFX.gunFlash = WFX.gunVib = WFX.launchFlash = 0;
   for (const pool of [rings, glows, scorches]) for (const o of pool) o.m.visible = false;
 }
 function updateFX(dt) {
@@ -1456,8 +1536,9 @@ function buildMissile(color) {
   const n = new THREE.Mesh(new THREE.ConeGeometry(.18, .6, 6), mat(0x444444)); n.rotation.x = -Math.PI / 2; n.position.z = -1.8; g.add(n);
   const f = new THREE.Mesh(new THREE.BoxGeometry(.9, .05, .5), mat(color)); f.position.z = 1.2; g.add(f);
   const f2 = f.clone(); f2.rotation.z = Math.PI / 2; g.add(f2);
-  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: softTex, color: 0xffd080, blending: THREE.AdditiveBlending, depthWrite: false }));
-  glow.scale.set(4, 4, 1); glow.position.z = 1.9; g.add(glow);
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: softTex, color: 0xffd890, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+  glow.scale.set(4, 4, 1); glow.position.z = 1.9; glow.visible = false; g.add(glow);
+  g.userData.glow = glow; g.userData.flame = addFlame(g, 1.55);
   return g;
 }
 
@@ -1977,7 +2058,8 @@ function updateFighter(e, dt) {
       if (sol && e.pauseT <= 0 && e.gunCd <= 0) {
         e.gunCd = .07; e.ammo--;
         _av1.copy(e.dir).add(_pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(sk.aim)).normalize();
-        fireBullet(_tgt.copy(e.pos).addScaledVector(e.dir, 10), _av1, 950, e.vel, 'enemy', 2, 0xffb060, 2.2);
+        fireBullet(_tgt.copy(e.pos).addScaledVector(e.dir, 10), _av1, 950, e.vel, 'enemy', 2, 0xffb060, 2.2, false, Math.random() < .5);
+        muzzleFx(_tgt, e.vel, dt, 1.3, Math.random() < .3);
       }
     }
     const offTail = _av1.set(0, 0, -1).applyQuaternion(P.quat).angleTo(_av2.copy(P.pos).sub(e.pos).normalize());
@@ -2006,12 +2088,20 @@ const bulletGeo = new THREE.BufferGeometry();
 const bPos = new Float32Array(BMAX * 6), bCol = new Float32Array(BMAX * 6);
 bulletGeo.setAttribute('position', new THREE.BufferAttribute(bPos, 3));
 bulletGeo.setAttribute('color', new THREE.BufferAttribute(bCol, 3));
-const bulletLines = new THREE.LineSegments(bulletGeo, new THREE.LineBasicMaterial({ vertexColors: true, fog: false }));
+const bulletLines = new THREE.LineSegments(bulletGeo, new THREE.LineBasicMaterial({ vertexColors: true, fog: false, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+const TRK = 3, tPos = new Float32Array(BMAX * 3 * TRK), tCol = new Float32Array(BMAX * 3 * TRK), tSz = new Float32Array(BMAX * TRK), trGeo = new THREE.BufferGeometry();   // 예광탄 1발 = 발광점 3개(머리→꼬리)
+trGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3).setUsage(THREE.DynamicDrawUsage)); trGeo.setAttribute('tcol', new THREE.BufferAttribute(tCol, 3).setUsage(THREE.DynamicDrawUsage)); trGeo.setAttribute('tsz', new THREE.BufferAttribute(tSz, 1).setUsage(THREE.DynamicDrawUsage));
+const trMat = new THREE.ShaderMaterial({ uniforms: { map: { value: softTex }, scale: { value: 500 }, minPx: { value: 2.4 }, maxPx: { value: 18 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `attribute vec3 tcol; attribute float tsz; uniform float scale; uniform float minPx; uniform float maxPx; varying vec3 vC; varying float vF;
+void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; float d = max(-mv.z, 1.0);
+  gl_PointSize = clamp(tsz * scale / d, minPx * min(tsz / 3.5, 1.0), maxPx * tsz / 3.5); vC = tcol; vF = clamp(1.5 - d / 6000.0, 0.0, 1.0); }`,
+  fragmentShader: `uniform sampler2D map; varying vec3 vC; varying float vF; void main(){ float a = texture2D(map, gl_PointCoord).a; gl_FragColor = vec4(vC * vF, a); }` });
+const trPts = new THREE.Points(trGeo, trMat); trPts.frustumCulled = false; trPts.renderOrder = 4; scene.add(trPts);
 bulletLines.frustumCulled = false; scene.add(bulletLines);
-function fireBullet(pos, dir, spd, inheritVel, owner, dmg, color, life, flak) {
+function fireBullet(pos, dir, spd, inheritVel, owner, dmg, color, life, flak, tr) {
   if (bullets.length >= BMAX) return;
   const vel = dir.clone().multiplyScalar(spd); if (inheritVel) vel.add(inheritVel);
-  bullets.push({ pos: pos.clone(), prev: pos.clone(), vel, owner, dmg, color: new THREE.Color(color), life, flak });
+  bullets.push({ pos: pos.clone(), prev: pos.clone(), vel, owner, dmg, color: new THREE.Color(color), life, flak, tr: !!(tr || flak) });
 }
 function updateBullets(dt) {
   let n = 0;
@@ -2021,8 +2111,8 @@ function updateBullets(dt) {
     let dead = false;
     if (b.owner === 'player') {
       for (const e of enemies) if (e.alive && !e.underFire && segSphere(b.prev, b.pos, e.pos, 70)) e.underFire = 2;
-      for (const e of enemies) if (e.alive && segSphere(b.prev, b.pos, e.pos, 11)) { e.hp -= b.dmg; dead = true; spawnP(b.pos, _pv.set(0, 0, 0), .25, 3, 9, 0xffe080, 1, true); if (e.hp <= 0) killFighter(e); break; }
-      if (!dead) for (const g of grounds) if (g.alive && segSphere(b.prev, b.pos, g.pos, g.r + 2)) { damageGround(g, b.dmg); dead = true; spawnP(b.pos, _pv.set(0, 0, 0), .3, 3, 10, 0xffe080, 1, true); break; }
+      for (const e of enemies) if (e.alive && segSphere(b.prev, b.pos, e.pos, 11)) { e.hp -= b.dmg; dead = true; gunImpactFx(_wv.copy(e.pos).lerp(b.pos, .3), 'air', e.vel); if (e.hp <= 0) killFighter(e); break; }
+      if (!dead) for (const g of grounds) if (g.alive && segSphere(b.prev, b.pos, g.pos, g.r + 2)) { damageGround(g, b.dmg); dead = true; gunImpactFx(b.pos, 'tgt'); break; }
     } else if (player.alive) {
       if (!b.flak && !b.cracked && segSphere(b.prev, b.pos, player.pos, 40)) { b.cracked = true; if (SND && SND.crackT < gameTime) { SND.crackT = gameTime + .05; snd({ dur: .04, f: 3200, type: 'highpass', g: .22, pan: panOf(b.pos) }); } }
       if (segSphere(b.prev, b.pos, player.pos, b.flak ? 10 : 9)) {
@@ -2032,8 +2122,8 @@ function updateBullets(dt) {
     }
     if (!dead && b.pos.y <= terrainHeight(b.pos.x, b.pos.z)) {
       dead = true;
-      if (groundHeight(b.pos.x, b.pos.z) < WATER_Y) { b.pos.y = WATER_Y; for (let k = 0; k < 2; k++) spawnP(b.pos, _pv.set(rand(-1.5, 1.5), rand(7, 13), rand(-1.5, 1.5)), rand(.8, 1.3), 1, 4, 0xeef3f5, .75, false); }
-      else spawnP(b.pos, _pv.set(0, 6, 0), 1.2, 3, 12, 0x8a7a5a, .7, false);
+      if (groundHeight(b.pos.x, b.pos.z) < WATER_Y) { b.pos.y = WATER_Y; gunImpactFx(b.pos, 'water'); }
+      else { b.pos.y = terrainHeight(b.pos.x, b.pos.z); if (!b.flak) gunImpactFx(b.pos, 'dirt'); }
     }
     if (!dead && b.life <= 0) {
       dead = true;
@@ -2041,28 +2131,36 @@ function updateBullets(dt) {
     }
     if (dead) { bullets[i] = bullets[bullets.length - 1]; bullets.pop(); continue; }
   }
-  for (const b of bullets) {
-    const k = n * 6, tl = b.flak ? .018 : .022;
+  let nt = 0;
+  for (const b of bullets) {   // 일반탄은 희미한 줄, 예광탄은 밝고 긴 줄 + 발광 머리
+    const k = n * 6, tl = b.tr ? .032 : .018, ib = b.tr ? 1 : .4;
     bPos[k] = b.pos.x; bPos[k + 1] = b.pos.y; bPos[k + 2] = b.pos.z;
     bPos[k + 3] = b.pos.x - b.vel.x * tl; bPos[k + 4] = b.pos.y - b.vel.y * tl; bPos[k + 5] = b.pos.z - b.vel.z * tl;
-    bCol[k] = bCol[k + 3] = b.color.r; bCol[k + 1] = bCol[k + 4] = b.color.g; bCol[k + 2] = bCol[k + 5] = b.color.b;
+    bCol[k] = b.color.r * ib; bCol[k + 1] = b.color.g * ib; bCol[k + 2] = b.color.b * ib; bCol[k + 3] = b.color.r * ib * .06; bCol[k + 4] = b.color.g * ib * .04; bCol[k + 5] = b.color.b * ib * .02;
     n++;
+    if (b.tr) { const fl = .9 + Math.random() * .45;
+      for (let q = 0; q < TRK; q++) { const j = nt * 3, o = q * .011, w = 1 - q * .3;
+        tPos[j] = b.pos.x - b.vel.x * o; tPos[j + 1] = b.pos.y - b.vel.y * o; tPos[j + 2] = b.pos.z - b.vel.z * o; tSz[nt] = 3.6 * (1 - q * .22);
+        tCol[j] = b.color.r * fl * w * 1.3; tCol[j + 1] = b.color.g * fl * w * 1.15; tCol[j + 2] = b.color.b * fl * w * .85; nt++; } }
   }
   bulletGeo.setDrawRange(0, n * 2);
   bulletGeo.attributes.position.needsUpdate = true; bulletGeo.attributes.color.needsUpdate = true;
+  trGeo.setDrawRange(0, nt); trGeo.attributes.position.needsUpdate = true; trGeo.attributes.tcol.needsUpdate = true; trGeo.attributes.tsz.needsUpdate = true;
+  const pr = renderer.getPixelRatio(); trMat.uniforms.scale.value = FPX * pr; trMat.uniforms.minPx.value = 2.8 * pr; trMat.uniforms.maxPx.value = 22 * pr;
 }
 const MSPEC = {
-  aam: { speed: 520, accel: 260, turn: 2.6, life: 11, color: 0xf0f0f0, prox: 22, dmg: 100 },
-  agm: { speed: 520, accel: 320, turn: 1.8, life: 25, color: 0xd8d0a0, prox: 0, dmg: 120 },
-  sam: { speed: 470, accel: 160, turn: 1.25, life: 16, color: 0xe8e8d8, prox: 20, dmg: 35 },
-  eaam: { speed: 420, accel: 200, turn: 1.45, life: 10, color: 0xcccccc, prox: 18, dmg: 34 },
-  erad: { speed: 640, accel: 260, turn: 1.0, life: 26, color: 0xe4e4e0, prox: 26, dmg: 38 }
+  aam: { speed: 520, accel: 260, turn: 2.6, life: 11, color: 0xf0f0f0, prox: 22, dmg: 100, burn: 5.5 },   // burn: 모터 연소 시간(화염·연기), 이후 관성 비행
+  agm: { speed: 520, accel: 320, turn: 1.8, life: 25, color: 0xd8d0a0, prox: 0, dmg: 120, burn: 7 },
+  sam: { speed: 470, accel: 160, turn: 1.25, life: 16, color: 0xe8e8d8, prox: 20, dmg: 35, burn: 9 },
+  eaam: { speed: 420, accel: 200, turn: 1.45, life: 10, color: 0xcccccc, prox: 18, dmg: 34, burn: 5 },
+  erad: { speed: 640, accel: 260, turn: 1.0, life: 26, color: 0xe4e4e0, prox: 26, dmg: 38, burn: 7.5 }
 };
 function launchMissile(owner, kind, pos, dir, inheritSpeed, target) {
   const sp = MSPEC[kind];
   const mesh = buildMissile(sp.color); scene.add(mesh);
   const m = { owner, kind, pos: pos.clone(), dir: dir.clone().normalize(), speed: inheritSpeed + 20, maxSpeed: sp.speed + (owner === 'player' ? inheritSpeed * .3 : 0),
-    accel: sp.accel, turn: sp.turn, life: sp.life, target, mesh, smokeT: 0, prev: pos.clone(), boost: owner === 'player' && kind !== 'sam' ? .35 : 0, warned: false };
+    accel: sp.accel, turn: sp.turn, life: sp.life, target, mesh, smokeT: 0, prev: pos.clone(), boost: owner === 'player' && kind !== 'sam' ? .35 : 0, warned: false,
+    burnT: sp.burn, lit: false, trailD: 0 };
   missiles.push(m); sfxMissile(owner, pos);
   return m;
 }
@@ -2088,8 +2186,7 @@ function updateMissile(m, dt) {
   if (m.boost > 0 && m.owner === 'player') { m.dir.y -= .2 * dt; m.dir.normalize(); }
   m.prev.copy(m.pos); m.pos.addScaledVector(m.dir, m.speed * dt);
   m.mesh.position.copy(m.pos); orient(m.mesh, m.pos, m.dir, 0);
-  m.smokeT -= dt;
-  if (m.smokeT <= 0) { m.smokeT = .03; spawnP(m.pos, _pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)), 2.8, 2.8, 15, 0xd4d4d2, .75, false); }
+  missileExhaust(m, dt);
   const sp = MSPEC[m.kind];
   let boom = false, dmgPos = null;
   if (m.owner === 'player') {
@@ -2128,7 +2225,12 @@ function damageGround(g, dmg) {
 }
 
 // ---------------- 폭탄 / 플레어 ----------------
-const bombGeoMesh = () => { const g = new THREE.Group(); const b = new THREE.Mesh(new THREE.CylinderGeometry(.3, .3, 2.6, 6), mat(0x46503a)); b.rotation.x = Math.PI / 2; g.add(b); return g; };
+const bombGeoMesh = () => { const g = new THREE.Group(), m0 = mat(0x46503a); const b = new THREE.Mesh(new THREE.CylinderGeometry(.3, .3, 2.2, 8), m0); b.rotation.x = Math.PI / 2; g.add(b);
+  const n = new THREE.Mesh(new THREE.ConeGeometry(.3, .7, 8), m0); n.rotation.x = -Math.PI / 2; n.position.z = -1.45; g.add(n);
+  const t = new THREE.Mesh(new THREE.CylinderGeometry(.3, .16, .6, 8), m0); t.rotation.x = Math.PI / 2; t.position.z = 1.4; g.add(t);
+  for (let i = 0; i < 4; i++) { const f = new THREE.Mesh(new THREE.BoxGeometry(.9, .03, .45), m0); f.position.z = 1.5; f.rotation.z = i * Math.PI / 4 + Math.PI / 4; g.add(f); }
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(.305, .305, .12, 8), mat(0xc9a227)); band.rotation.x = Math.PI / 2; band.position.z = -.9; g.add(band);
+  return g; };
 function updateBombs(dt) {
   for (const b of bombs) {
     b.vel.y -= 9.8 * dt; b.vel.multiplyScalar(1 - .02 * dt);
@@ -2149,8 +2251,9 @@ function dropFlares(owner, n, chance) {
   for (let i = 0; i < n; i++) {
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: softTex, color: 0xfff0b0, blending: THREE.AdditiveBlending, depthWrite: false }));
     s.scale.set(9, 9, 1); scene.add(s);
-    const f = { isFlare: true, alive: true, pos: base.clone().addScaledVector(fwd, -6), vel: vel.clone().multiplyScalar(.55).add(_pv.set(rand(-30, 30), rand(-35, -5), rand(-30, 30))), life: rand(3, 4), sprite: s, smokeT: 0 };
-    flares.push(f); made.push(f);
+    const f = { isFlare: true, alive: true, pos: base.clone().addScaledVector(fwd, -6), vel: vel.clone().multiplyScalar(.55).add(_pv.set(rand(-30, 30), rand(-35, -5), rand(-30, 30))), life: rand(3, 4), sprite: s, smokeT: 0, sparkT: 0 };
+    f.max = f.life; flares.push(f); made.push(f);
+    emit(FXF, { x: f.pos.x, y: f.pos.y, z: f.pos.z, vx: f.vel.x, vy: f.vel.y, vz: f.vel.z, life: .1, s0: 5, s1: 12, c0: [1, 1, .9], c1: [1, .8, .5], frame: 3 });
   }
   let decoyed = 0;
   for (const m of missiles) {
@@ -2163,8 +2266,13 @@ function updateFlares(dt) {
   for (const f of flares) {
     f.life -= dt; f.vel.y -= 9.8 * dt * .4; f.vel.multiplyScalar(1 - .6 * dt);
     f.pos.addScaledVector(f.vel, dt); f.sprite.position.copy(f.pos);
-    const fl = 7 + Math.random() * 5; f.sprite.scale.set(fl, fl, 1);
-    f.smokeT -= dt; if (f.smokeT <= 0) { f.smokeT = .05; spawnP(f.pos, _pv.set(0, 1, 0), 1.6, 2, 9, 0xf4f4f4, .45, false); }
+    const dc = f.pos.distanceTo(camera.position), fl = Math.max(7, dc * .009) * rand(.7, 1.25); f.sprite.scale.set(fl, fl, 1);
+    f.sprite.material.opacity = clamp(f.life / .5, 0, 1) * clamp((f.max - f.life) / .08, .3, 1);
+    f.smokeT -= dt;
+    if (f.smokeT <= 0) { f.smokeT = QUALITY >= 1 ? .025 : .05;
+      emit(FXS, { x: f.pos.x, y: f.pos.y, z: f.pos.z, vx: rand(-1, 1), vy: rand(-.5, 1), vz: rand(-1, 1), life: rand(2.6, 3.6), s0: 1.4, s1: rand(9, 14), c0: [.99, .99, .98], c1: [.8, .8, .82], a: .55, frame: 2, drag: .8, buoy: .5, rs: rand(-.4, .4) }); }
+    f.sparkT -= dt;
+    if (f.sparkT <= 0 && dc < 2500) { f.sparkT = .07; spark(f.pos.x, f.pos.y, f.pos.z, 14, -.6, rand(.4, .7), [1, .9, .6]); }
     if (f.life <= 0) { f.alive = false; scene.remove(f.sprite); f.sprite.material.dispose(); }
   }
   flares = flares.filter(f => f.alive);
@@ -2287,7 +2395,10 @@ function updatePlayer(dt) {
     _u.set(0, 1, 0).applyQuaternion(player.quat); _r.set(1, 0, 0).applyQuaternion(player.quat);
     const muzzle = _tgt.copy(player.pos).addScaledVector(_f, 6).addScaledVector(_u, -1.2).addScaledVector(_r, .8);
     _aim.copy(_f).add(_pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(.004)).normalize();
-    fireBullet(muzzle, _aim, 1050, player.vel, 'player', 3, 0xfff2a0, 2.6);
+    player.gunN = (player.gunN || 0) + 1;
+    fireBullet(muzzle, _aim, 1050, player.vel, 'player', 3, 0xfff2a0, 2.6, false, player.gunN % 3 === 0);   // 3발마다 예광탄
+    muzzleFx(muzzle, player.vel, dt, .32, player.gunN % 2 === 0);
+    WFX.gunFlash = rand(.6, 1); WFX.gunVib = .12;
   }
   updateLocks(dt);
 }
@@ -2341,6 +2452,8 @@ function dropBomb() {
   player.ammo.bomb--;
   const mesh = bombGeoMesh(); scene.add(mesh);
   const p = hardpoint(); bombs.push({ pos: p, vel: player.vel.clone().add(_pv.set(0, -3, 0)), mesh });
+  for (let i = 0; i < 3; i++) emit(FXS, { x: p.x, y: p.y + .4, z: p.z, vx: player.vel.x * .92 + rand(-3, 3), vy: player.vel.y * .92 + rand(-5, 0), vz: player.vel.z * .92 + rand(-3, 3), life: rand(.8, 1.3), s0: 1, s1: rand(4, 7), c0: [.58, .58, .56], c1: [.82, .82, .82], a: .45, frame: 2 });
+  shake = Math.max(shake, .14);
   sfxClunk();
   showMsg('폭탄 투하', 1);
 }
@@ -2416,8 +2529,8 @@ function updateGround(g, dt) {
           t = _aim.distanceTo(muzzle) / 850; _aim.copy(player.pos).addScaledVector(player.vel, t);
           _aim.sub(muzzle).normalize().add(_pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(.032)).normalize();
           fireBullet(muzzle, _aim, 850, null, 'enemy', 4, 0xff7a30, t + rand(-.15, .2), true);
-          spawnP(muzzle, _pv.set(0, 0, 0), .07, 1.2, 3.2, 0xffc060, 1, true);
-          if (g.burst % 3 === 0) spawnP(muzzle, _pv.set(rand(-1, 1), 2, rand(-1, 1)), 1.2, 1, 4, 0x9a9a92, .4, false);
+          muzzleFx(muzzle, _wv2.set(0, 0, 0), dt, 1.6, false);
+          if (g.burst % 2 === 0) emit(FXS, { x: muzzle.x, y: muzzle.y, z: muzzle.z, vx: _aim.x * 6 + rand(-1, 1), vy: _aim.y * 6 + 1.5, vz: _aim.z * 6 + rand(-1, 1), life: rand(1.6, 2.4), s0: 1.5, s1: rand(6, 9), c0: [.6, .59, .56], c1: [.75, .75, .74], a: .45, frame: 2, drag: 1.5 });
         }
       } else if (g.cd <= 0) { g.burst = 10; g.cd = rand(2.8, 4.5); }
     }
@@ -2431,8 +2544,12 @@ function updateGround(g, dt) {
       const p = g.parts.launch.getWorldPosition(_tgt).clone();
       const dir = g.parts.barrel.getWorldDirection(_pv).negate().clone();
       g.active = launchMissile('enemy', 'sam', p, dir, 60, player);
-      for (let i = 0; i < 10; i++) spawnP(_gp.copy(g.pos).setY(g.mesh.position.y + 2), _pv.set(rand(-12, 12), rand(1, 6), rand(-12, 12)), rand(2.5, 4), 4, 16, 0xcac4b4, .6, false, 1.2);
-      spawnP(p, _pv.set(0, 0, 0), .3, 3, 9, 0xffd080, 1, true);
+      // 부스터 후폭풍: 지면을 따라 퍼지는 먼지·연기 + 섬광
+      const gy0 = g.mesh.position.y + 1.5, nb = QUALITY >= 1 ? 20 : 10;
+      for (let i = 0; i < nb; i++) { const a = rand(0, 6.28), v = rand(10, 30);
+        emit(FXS, { x: g.pos.x + Math.cos(a) * 2, y: gy0, z: g.pos.z + Math.sin(a) * 2, vx: Math.cos(a) * v, vy: rand(1, 5), vz: Math.sin(a) * v, life: rand(3.5, 5.5), s0: 6, s1: rand(22, 34), c0: [.93, .91, .87], c1: [.74, .72, .68], a: .65, frame: 2, drag: 1.4, buoy: .8, rs: rand(-.5, .5) }); }
+      emit(FXF, { x: p.x, y: p.y, z: p.z, life: .3, s0: 12, s1: 30, c0: [1, .9, .6], c1: [1, .5, .15], frame: 3 });
+      emit(FXF, { x: g.pos.x, y: gy0, z: g.pos.z, life: .6, s0: 16, s1: 26, c0: [1, .6, .25], c1: [.6, .2, .05], frame: 0, a: .6 });
       showMsg('지대공 미사일 발사 경보!', 1.8, '#ff6a50');
     }
   }
@@ -2975,7 +3092,8 @@ function updateCockpit(dt) {
   cpHemi.position.copy(UP).applyQuaternion(_cqi);
   // G에 따른 머리 움직임 + 진동
   const gl = player.gLoad || 1;
-  CP.root.position.set(-(inp.roll || 0) * .004 + (shake > 0 ? rand(-1, 1) * shake * .003 : 0), (gl - 1) * .0035 + (shake > 0 ? rand(-1, 1) * shake * .003 : 0), 0);
+  const shk = shake + WFX.gunVib * 1.5;
+  CP.root.position.set(-(inp.roll || 0) * .004 + (shk > 0 ? rand(-1, 1) * shk * .003 : 0), (gl - 1) * .0035 + (shk > 0 ? rand(-1, 1) * shk * .003 : 0), 0);
   CP.t -= dt;
   if (CP.t > 0) return;
   CP.t = 1 / 15;
@@ -3475,6 +3593,7 @@ function applyCamera(dt) {
   let sh = shake;
   if (player.onGround && player.speed > 5) sh += player.speed / 900;
   if (player.throttle > .95 && !player.onGround) sh += .04;
+  sh += WFX.gunVib;   // 기관포 사격 진동
   if (sh > 0) { camera.position.x += rand(-1, 1) * sh * .35; camera.position.y += rand(-1, 1) * sh * .35; camera.rotateZ(rand(-1, 1) * sh * .006); }
   shake = Math.max(0, shake - dt * 2.2); hurtFlash = Math.max(0, hurtFlash - dt * 1.5);
   camera.updateMatrixWorld();
@@ -3487,7 +3606,7 @@ function step(dt) {
   for (const g of grounds) updateGround(g, dt);
   for (const m of missiles) updateMissile(m, dt);
   missiles = missiles.filter(m => !m.dead);
-  updateBullets(dt); updateBombs(dt); updateFlares(dt); updateFX(dt);
+  updateBullets(dt); updateBombs(dt); updateFlares(dt); updateFX(dt); updateWFX(dt);
   updateProgress(dt);
   if (!player.alive) {
     deadTimer -= dt;
