@@ -2434,14 +2434,91 @@ function defensiveSplit(e) { // 방어 분리: 붙어 있던 짝이 반대 방�
   e.breakSide = 1; m.breakSide = -1; m.state = 'defensive'; m.stateT = 2.5; m.defSince = gameTime; aiSay(e, '적 편대 방어 분리 — 좌우로 산개');
 }
 const _av1 = new V3(), _av2 = new V3(), _ar2 = new V3(), _al2 = new V3(), _aqi = new Q(), _aq2 = new Q(), _ae2 = new THREE.Euler(), _toP = new V3(), _des = new V3(), _aim = new V3();
-const ARMED_STATES = new Set(['engage', 'sandwich', 'support', 'bracket', 'bag', 'high', 'low', 'bait', 'yoyo']);
+const ARMED_STATES = new Set(['engage', 'sandwich', 'support', 'bracket', 'bag', 'high', 'low', 'bait', 'yoyo', 'hiYoyo', 'loYoyo', 'leadTurn', 'reversal', 'scissors']);
 function aiSay(e, text, col) { if (e.msgT > 0) return; e.msgT = 6; showMsg(text, 1.8, col || '#ff9a70'); }
+// ---------------- 공중전 기본 기동(BFM): 공격(리드·래그 추격, 하이/로우 요요), 중립(리드 턴, 피치백), 방어(브레이크, 오버슛 유도→리버설, 시저스, 스플릿-S) ----------------
+const DEF_MANEUVERS = new Set(['defensive', 'overshoot', 'reversal', 'scissors', 'splitS']), OFF_MANEUVERS = new Set(['hiYoyo', 'loYoyo', 'leadTurn', 'pitchBack', 'extend']);
+function skLevel(e) { return e.sk === SKILLS.ace ? 2 : e.sk === SKILLS.vet ? 1 : 0; }
+function bfmDefense(e, dist, vc) { // 플레이어가 뒤를 잡았을 때: 상황·숙련도에 맞는 방어 기동 (진행 중인 기동은 끝까지)
+  const agl = e.pos.y - terrainHeight(e.pos.x, e.pos.z), lv = skLevel(e);
+  if ((e.state === 'overshoot' || e.state === 'scissors' || e.state === 'splitS' || e.state === 'reversal') && e.stateT > 0) return;
+  if (e.state === 'overshoot') { e.state = 'reversal'; e.stateT = 2.4; return; }   // 오버슛 유도가 끝나면 반대로 꺾어 상대 꼬리로
+  if (e.state === 'splitS') { e.state = 'extend'; e.stateT = rand(3, 4.5); e.defPlan = 'break'; e.defPlanT = gameTime; return; }   // 스플릿-S 후 속도를 살려 이탈
+  if (e.state === 'extend' && e.stateT > 0) return;
+  if (!e.defPlan || gameTime - e.defPlanT > 6) { // 계획은 6초마다 다시 정함 (안 통하면 다른 기동 시도)
+    e.defPlanT = gameTime; e.defPlan = lv === 0 ? (Math.random() < .3 ? 'splitS' : 'break') : ['overshoot', 'scissors', 'splitS', 'overshoot', 'scissors', 'break'][(Math.random() * (lv === 2 ? 5 : 6)) | 0];
+  }
+  const enter = (st, t, msg) => { if (!DEF_MANEUVERS.has(e.state)) e.defSince = gameTime; if (e.state !== st && msg) aiSay(e, msg); e.state = st; e.stateT = t; };
+  if (e.defPlan === 'scissors' && dist < 1000 && e.speed < 250) return enter('scissors', rand(6, 9), '적기 시저스 기동 — 서로 엇갈리며 감속');
+  if ((e.defPlan === 'overshoot' || e.defPlan === 'scissors') && dist < 1300 && vc > 15) { e.revSide = e.breakSide || (Math.random() < .5 ? 1 : -1); return enter('overshoot', 1.6, '적기 급감속 — 오버슛 유도'); }
+  if (e.defPlan === 'splitS' && dist < 2200 && agl > 2400 && e.speed < 300) return enter('splitS', 2.8, '적기 스플릿-S 강하 이탈');
+  if (e.defPlan === 'splitS' && agl <= 2400 && lv > 0) e.defPlan = 'overshoot';   // 고도가 모자라면 다른 기동으로
+  if (e.state !== 'defensive') { aiSay(e, '적기 급선회 회피'); defensiveSplit(e); }
+  enter('defensive', 2);
+}
+function bfmOffense(e, dist, ata, vc, aa) { // 공격·중립: 요요로 각도·거리 조절, 정면 교차 시 리드 턴/피치백, 에너지 부족 시 언로드
+  const agl = e.pos.y - terrainHeight(e.pos.x, e.pos.z), lv = skLevel(e);
+  if (OFF_MANEUVERS.has(e.state) && e.stateT > 0) return;
+  e.defPlan = null;
+  if (aa < 2) e.mergePlan = null;
+  if (e.speed < 160 && dist > 900) { e.state = 'extend'; e.stateT = rand(2.5, 4); return; }   // 언로드: 0G로 밀어 가속
+  if (aa > 2.3 && dist < 2600 && vc > 250) { // 정면 교차(머지)
+    if (!e.mergePlan) e.mergePlan = lv > 0 && e.speed > 245 && agl > 1500 && Math.random() < .5 ? 'pitchBack' : 'leadTurn';
+    if (dist < (e.mergePlan === 'pitchBack' ? 1100 : 1600)) { e.state = e.mergePlan; e.stateT = e.mergePlan === 'pitchBack' ? 3.2 : 2.6; return; }
+  }
+  if (dist < 1100 && vc > 70 && ata < .9 && aa < 1.4 && lv + Math.random() > .6) { e.state = 'hiYoyo'; e.stateT = 2.4; return; }   // 너무 빨리 다가감 → 위로 빠졌다 내려옴
+  if (dist > 1500 && dist < 4000 && vc < -10 && ata > .45 && aa < 1.4 && agl > 1200 && lv + Math.random() > .8) { e.state = 'loYoyo'; e.stateT = 2.8; return; }   // 각도가 안 나옴 → 기수를 낮춰 안쪽으로
+  e.state = 'engage';
+}
+function bfmSteer(e, des, dist, dt) { // 기동별 목표 방향·속도 (반환: 목표 속도, 없으면 null)
+  const P = player, st = e.state;
+  if (st === 'overshoot') { // 공격자 쪽으로 최대 선회 + 추력 최소·속도 감소 → 상대가 앞으로 튀어나가게
+    _av1.crossVectors(UP, _toP).normalize(); if (e.revSide < 0) _av1.negate(); des.copy(_av1).addScaledVector(_toP, .35); des.y += .05; e.brake = 1; return 120;
+  }
+  if (st === 'reversal') { des.copy(P.pos).addScaledVector(P.vel, -.8).sub(e.pos).normalize(); return 230; }   // 반대로 꺾어 앞으로 튀어나간 상대 꼬리로
+  if (st === 'scissors') { // 시저스: 서로 상대 쪽으로 엇갈리며 2초마다 선회 방향 전환, 느리게
+    e.scT = (e.scT || 0) - dt; if (e.scT <= 0) { e.scT = rand(1.8, 2.5); e.scSide = -(e.scSide || 1); }
+    _av1.crossVectors(UP, _toP).normalize().multiplyScalar(e.scSide); des.copy(_av1).addScaledVector(_toP, .55); des.y += .08; e.brake = .45; return 150;
+  }
+  if (st === 'splitS') { // 스플릿-S: 뒤집어 아래로 당겨 반대 방향·낮은 고도로 빠짐
+    if (e.pos.y - terrainHeight(e.pos.x, e.pos.z) < 1200) { e.stateT = 0; des.copy(e.dir).setY(.2).normalize(); return 300; }
+    _av1.set(-e.dir.x, 0, -e.dir.z).normalize(); des.set(0, -1, 0).addScaledVector(_av1, e.stateT < 1.2 ? .9 : .25).normalize(); return 260;
+  }
+  if (st === 'hiYoyo') { // 하이 요요: 선회면 위로 빠져 속도를 고도로 바꾼 뒤, 상대 뒤로 내려옴
+    if (e.stateT > 1.2) { des.copy(e.dir).multiplyScalar(.45).add(_av1.set(0, .9, 0)).addScaledVector(_toP, .25); }
+    else des.copy(P.pos).addScaledVector(P.vel, -.4).sub(e.pos).normalize();
+    des.normalize(); return 240;
+  }
+  if (st === 'loYoyo') { // 로우 요요: 기수를 상대 선회 안쪽 아래로 낮춰 가속하며 거리 좁힘 → 다시 당겨 올림
+    if (e.stateT > 1.1) des.copy(P.pos).addScaledVector(P.vel, 1.2).add(_av1.set(0, -550, 0)).sub(e.pos).normalize();
+    else des.copy(P.pos).addScaledVector(P.vel, .8).sub(e.pos).normalize();
+    return 310;
+  }
+  if (st === 'leadTurn') { // 리드 턴: 지나치기 전에 미리 상대 꼬리 쪽으로 선회 시작 (두 원 선회)
+    _av2.set(P.vel.x, 0, P.vel.z).normalize(); _ar2.set(-_av2.z, 0, _av2.x); const s = _ar2.dot(_av3.copy(e.pos).sub(P.pos)) >= 0 ? 1 : -1;
+    des.copy(P.pos).addScaledVector(_av2, -700).addScaledVector(_ar2, 350 * s).sub(e.pos).normalize(); return 235;
+  }
+  if (st === 'pitchBack') { // 피치백: 속도를 살려 비스듬히 위로 당겨 올라가며 되돌아옴
+    _av1.copy(P.pos).addScaledVector(P.vel, -.6).sub(e.pos).normalize(); des.set(0, .85, 0).addScaledVector(_av1, .65).normalize(); return 260;
+  }
+  return null;
+}
+function pursuit(e, des, dist) { // 추격: 근거리에서 접근 속도가 크면 래그(뒤쪽), 사격 각이면 리드(앞쪽), 그 외 순수 추격 — 선회 최적 속도 유지
+  const P = player, vc = -_av1.copy(P.vel).sub(e.vel).dot(_toP), ata = e.dir.angleTo(_toP);
+  if (dist < 1600) {
+    if (vc > 110 && dist < 1300 && ata < .8) { des.copy(P.pos).addScaledVector(P.vel, -.55).sub(e.pos).normalize(); return clamp(P.speed - 10, 170, 260); }
+    if (ata < .55) { des.copy(P.pos).addScaledVector(P.vel, dist / 950).sub(e.pos).normalize(); return clamp(P.speed + 10, 200, 260); }
+    des.copy(P.pos).addScaledVector(P.vel, .45).sub(e.pos).normalize(); return 235;   // 선회 최적 속도 부근
+  }
+  if (dist < 4000) { des.copy(_toP); return 270; }
+  des.copy(P.pos).addScaledVector(P.vel, Math.min(dist / 450, 6)).sub(e.pos).normalize(); return 280;
+}
 function aiThink(e) { // 상황 판단 (조종사 반응 속도마다 한 번)
   const P = player, F = e.flight;
   if (!P.alive || P.onGround) { e.state = F && F.lead !== e && F.lead && F.lead.alive ? 'formation' : 'cap'; return; }
   _toP.copy(P.pos).sub(e.pos); const dist = _toP.length(), los = _toP.normalize();
   const pf = _av1.set(0, 0, -1).applyQuaternion(P.quat);
-  const ata = e.dir.angleTo(los), threatAng = pf.angleTo(_av2.copy(los).negate()), behindMe = los.dot(e.dir) < -.2;
+  const ata = e.dir.angleTo(los), threatAng = pf.angleTo(_av2.copy(los).negate()), behindMe = los.dot(e.dir) < -.2, aa = pf.angleTo(los);   // aa: 작을수록 내가 상대 꼬리 쪽
   const closure = -_av2.copy(P.vel).sub(e.vel).dot(los);
   const inc = missiles.find(m => m.owner === 'player' && m.target === e && m.pos.distanceTo(e.pos) < 4500);
   if (e.hp < 30) e.engaged = true;
@@ -2457,24 +2534,19 @@ function aiThink(e) { // 상황 판단 (조종사 반응 속도마다 한 번)
   }
   if (e.state === 'crank' && e.stateT > 0) return;
   if (preMerge(e, F, dist)) return;   // 편대 전술 (교전 전)
-  if ((behindMe && threatAng < .5 && dist < 2600) || e.underFire > 0) {
-    if (e.state !== 'defensive') { aiSay(e, '적기 급선회 회피'); e.defSince = gameTime; defensiveSplit(e); }
-    e.state = 'defensive'; e.stateT = 2; return;
-  }
+  const threatened = (behindMe && threatAng < .6 && dist < 2600) || e.underFire > 0;
+  if (threatened || (DEF_MANEUVERS.has(e.state) && e.state !== 'defensive' && e.stateT > 0) || e.state === 'overshoot' || e.state === 'splitS') { bfmDefense(e, dist, closure); return; }   // 방어 기동
   if (e.state === 'defensive' && e.stateT > 0) return;
   e.breakSide = 0;
   if (mutualSupport(e, dist)) return;   // 근접전 상호 지원 (지원기·샌드위치)
-  if (dist < 700 && closure > 100 && ata < .7) { e.state = 'yoyo'; e.stateT = 1.4; return; }
-  if (e.state === 'yoyo' && e.stateT > 0) return;
-  if (e.speed < 160 && dist > 900) { e.state = 'extend'; e.stateT = rand(2.5, 4); return; }
-  if (e.state === 'extend' && e.stateT > 0) return;
-  e.state = 'engage';
+  bfmOffense(e, dist, ata, closure, aa);   // 공격·중립 기동
 }
-function aiSteer(e, des, dt) { // 목표 방향을 기체 기준으로 보고 롤 → 당기기
+const TRACK_STATES = new Set(['engage', 'sandwich', 'hiYoyo', 'loYoyo', 'leadTurn', 'reversal', 'scissors', 'overshoot', 'defensive', 'pitchBack', 'support', 'yoyo']);
+function aiSteer(e, des, dt) { // 목표 방향을 기체 기준으로 보고 롤 → 당기기 (근접전에서는 작은 오차도 롤로 양력 방향을 맞춰 선회 표적을 추적)
   _aqi.copy(e.quat).invert(); _al2.copy(des).applyQuaternion(_aqi);
   const off = Math.acos(clamp(-_al2.z, -1, 1)), rollErr = Math.atan2(_al2.x, _al2.y);
   _ar2.set(1, 0, 0).applyQuaternion(e.quat); const bank = Math.asin(clamp(-_ar2.y, -1, 1));
-  const w = sstep(.05, .3, off);
+  const w = e.trk ? sstep(.015, .1, off) : sstep(.05, .3, off);
   const r = (1 - w) * clamp(-bank * 1.4 + _al2.x * 3, -1, 1) + w * clamp(rollErr * 1.7, -1, 1);
   const p = off < .3 ? clamp(_al2.y * 5, -.5, 1) : clamp(Math.cos(rollErr) * 1.3 + .1, -.2, 1);
   e.ctl.r += (r - e.ctl.r) * Math.min(1, dt * 6); e.ctl.p += (p - e.ctl.p) * Math.min(1, dt * 5);
@@ -2498,7 +2570,7 @@ function updateFighter(e, dt) {
   e.think -= dt; if (e.think <= 0) { e.think = sk.react * rand(.7, 1.3); aiThink(e); }
   // 상태별 목표 방향과 속도
   let vT = 240;
-  const des = _des;
+  const des = _des; e.brake = 0;
   switch (e.state) {
     case 'formation': { // 편대장 기준 슬롯으로 위치 유지 (앞뒤 오차는 속도로, 좌우·상하는 방향으로 보정)
       const F = e.flight, L = F && F.lead;
@@ -2566,19 +2638,11 @@ function updateFighter(e, dt) {
       break;
     }
     case 'yoyo': des.copy(e.dir).add(_av1.set(0, 1.3, 0)).normalize(); vT = 220; break;
+    case 'overshoot': case 'reversal': case 'scissors': case 'splitS': case 'hiYoyo': case 'loYoyo': case 'leadTurn': case 'pitchBack': vT = bfmSteer(e, des, dist, dt); break;
     case 'extend': des.copy(e.dir); des.y = -.12; des.normalize(); vT = 340; break;
     case 'bugout': des.set(-e.pos.x, 0, BASE_Z - 6000 - e.pos.z).normalize(); des.y = .05; des.normalize(); vT = 340; break;
     case 'patrol': des.copy(e.dir); des.y = 0; des.normalize(); vT = 230; break;
-    default: { // 교전: 거리에 따라 리드/순수/래그 추격
-      const tof = dist / 950;
-      if (dist < 1500) {
-        const highAspect = e.dir.angleTo(_av1.copy(P.vel).normalize()) > 1.2 && dist < 900;
-        if (highAspect) des.copy(P.pos).addScaledVector(P.vel, -.9).sub(e.pos).normalize();
-        else des.copy(P.pos).addScaledVector(P.vel, tof).sub(e.pos).normalize();
-        vT = clamp(P.speed + 10, 200, 280);
-      } else if (dist < 4000) { des.copy(_toP); vT = 270; }
-      else { des.copy(P.pos).addScaledVector(P.vel, Math.min(dist / 450, 6)).sub(e.pos).normalize(); vT = 280; }
-    }
+    default: vT = pursuit(e, des, dist);   // 교전: 래그/리드/순수 추격
   }
   // 편대 간격 유지, 지형·건물 회피(3초 앞 예측), 고도 상한
   for (const o of enemies) if (o !== e && o.alive) { const dd = o.pos.distanceTo(e.pos); if (dd < 220) des.addScaledVector(_av1.copy(e.pos).sub(o.pos).normalize(), (220 - dd) / 220); }
@@ -2587,6 +2651,7 @@ function updateFighter(e, dt) {
   if (clr < 420) { des.y = Math.max(des.y, .25 + .7 * (1 - Math.max(clr, 0) / 420)); }
   if (e.pos.y > 10500) des.y = Math.min(des.y, -.1);
   des.normalize(); e.des.copy(des);
+  e.trk = dist < 3000 && TRACK_STATES.has(e.state);   // 근거리 추적 모드 (멀리서는 부드럽게 비행)
   aiSteer(e, des, dt);
   // 비행 모델: 속도에 따른 선회율, 당길수록 속도 손실
   const rate = sk.rate * clamp(e.speed / 190, .55, 1) * clamp(1.3 - (e.speed - 250) / 350, .75, 1);
@@ -2596,7 +2661,7 @@ function updateFighter(e, dt) {
   e.G = 1 + pr * e.speed / 9.81 / 3.3; e.bankRate = rr;
   e.thr += (clamp((vT - e.speed) / 35 + .55, .3, 1) - e.thr) * Math.min(1, dt * 2);
   const thrust = (e.thr > .95 ? 27 : 7 + e.thr * 15) * (e.hp < 15 ? .78 : 1);
-  e.speed = clamp(e.speed + (thrust - 2.3e-4 * e.speed * e.speed - 9.81 * e.dir.y - 13 * Math.max(0, e.ctl.p) ** 2 * rate / .84) * dt, 105, 390);
+  e.speed = clamp(e.speed + (thrust - 2.3e-4 * e.speed * e.speed - 9.81 * e.dir.y - 13 * Math.max(0, e.ctl.p) ** 2 * rate / .84 - (e.brake || 0) * 24) * dt, 105, 390);   // 에어브레이크
   e.vel.copy(e.dir).multiplyScalar(e.speed); e.pos.addScaledVector(e.vel, dt);
   e.mesh.position.copy(e.pos); e.mesh.quaternion.copy(e.quat);
   animateJet(e, pr, dt);
@@ -4190,7 +4255,7 @@ function step(dt) {
 }
 buildAirbase(); buildCockpit(); setupGround(); resetPlayer();
 requestAnimationFrame(frame);
-window.__game = { player, get enemies() { return enemies; }, get grounds() { return grounds; }, get missiles() { return missiles; }, get state() { return state; }, get time() { return gameTime; }, startGame, action, keys, spawnFighter, startWave, killFighter, hitfx: { chutes, chunks, CRACKS, ejectSeat, craters }, IADS, damageGround, areaDamage, get flights() { return flights; }, spawnFlight };
+window.__game = { player, get enemies() { return enemies; }, get grounds() { return grounds; }, get missiles() { return missiles; }, get state() { return state; }, get time() { return gameTime; }, startGame, action, keys, spawnFighter, startWave, killFighter, hitfx: { chutes, chunks, CRACKS, ejectSeat, craters }, IADS, damageGround, areaDamage, get flights() { return flights; }, spawnFlight, SKILLS };
 </script>
 </body>
 </html>
