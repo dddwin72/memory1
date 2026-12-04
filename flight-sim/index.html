@@ -2297,48 +2297,173 @@ const SKILLS = {
   ace: { label: '에이스', col: '#ff4040', rate: .84, roll: 3.8, react: .22, aim: .013, gunCone: .035, flare: .75, jink: 1, ir: 2, rad: 2, allAspect: true }
 };
 function pickSkill() { const r = Math.random(); if (wave <= 1) return r < .8 ? 'rookie' : 'vet'; if (wave === 2) return r < .3 ? 'rookie' : r < .85 ? 'vet' : 'ace'; return r < .12 ? 'rookie' : r < .55 ? 'vet' : 'ace'; }
-function spawnFighter(lead) {
+function spawnFighter(pos, dir, skKey) {
   const mesh = buildJet(); scene.add(mesh); mesh.traverse(c => { if (c.isMesh && !c.material.transparent) c.castShadow = true; });
-  let pos;
-  if (lead) { _ar2.set(1, 0, 0).applyQuaternion(lead.quat); pos = lead.pos.clone().addScaledVector(_ar2, 170).addScaledVector(lead.dir, -140); }
-  else { const ang = rand(-1, 1), d = rand(9500, 12000); pos = new V3(player.pos.x + Math.sin(ang) * d, rand(2500, 4500), player.pos.z - Math.cos(ang) * d); }
-  const dir = player.pos.clone().sub(pos).setY(0).normalize();
+  if (!pos) { const ang = rand(-1, 1), d = rand(9500, 12000); pos = new V3(player.pos.x + Math.sin(ang) * d, rand(2500, 4500), player.pos.z - Math.cos(ang) * d); }
+  if (!dir) dir = player.pos.clone().sub(pos).setY(0).normalize();
   const quat = new Q().setFromRotationMatrix(new THREE.Matrix4().lookAt(pos, pos.clone().add(dir), UP));
-  const sk = SKILLS[lead ? lead.skKey : pickSkill()];
+  const sk = SKILLS[skKey || pickSkill()];
   const e = { mesh, pos, quat, dir: dir.clone(), vel: dir.clone().multiplyScalar(240), speed: 240, hp: 30, alive: true, sk, skKey: Object.keys(SKILLS).find(k => SKILLS[k] === sk),
-    state: 'formation', stateT: 0, think: rand(.1, .6), des: dir.clone(), ctl: { p: 0, r: 0 }, thr: .7, G: 1, bankRate: 0,
-    gunCd: 0, burstT: 0, pauseT: 0, ammo: 500, ir: sk.ir, rad: sk.rad, missileCd: rand(3, 7), flares: 8, lead: lead || null, wing: null, side: Math.random() < .5 ? 1 : -1,
-    jinkT: 0, jink: new V3(), smokeT: 0, wreckT: 0, prevD: 1e9, flyCd: 0, underFire: 0, msgT: 0, engaged: false };
-  if (lead) { lead.wing = e; e.side = -lead.side; }
+    state: 'engage', stateT: 0, think: rand(.1, .6), des: dir.clone(), ctl: { p: 0, r: 0 }, thr: .7, G: 1, bankRate: 0,
+    gunCd: 0, burstT: 0, pauseT: 0, ammo: 500, ir: sk.ir, rad: sk.rad, missileCd: rand(3, 7), flares: 8, flight: null, mate: null, role: null, slot: new V3(), brSide: 1, side: 1,
+    jinkT: 0, jink: new V3(), smokeT: 0, wreckT: 0, prevD: 1e9, flyCd: 0, underFire: 0, msgT: 0, engaged: false, defSince: 0, breakSide: 0 };
   enemies.push(e); return e;
 }
+// ---------------- 편대: 2기(전투 산개) / 4기(벽 대형 또는 상자 대형) — 순항 → 공격 개시(전술) → 근접전(상호 지원) → 재집결 ----------------
+let flights = [], sixT = 0;
+const FORM = { // 편대장 기준 슬롯 (x 오른쪽, y 위, z 뒤, m)
+  pair: [[0, 0, 0], [1500, 120, 150]],
+  wall: [[0, 0, 0], [1400, 80, 100], [-2800, -60, 0], [-1400, 40, 100]],
+  box: [[0, 0, 0], [1500, 100, 100], [0, 150, 4000], [1500, 250, 4100]]
+};
+function awacs(text) { showMsg(text, 3.2, '#8fd0ff'); }
+function braa(e) { const b = Math.round(((Math.atan2(e.pos.x - player.pos.x, -(e.pos.z - player.pos.z)) / DEG) + 360) % 360); return '방위 ' + String(b).padStart(3, '0') + ', ' + (e.pos.distanceTo(player.pos) / 1000).toFixed(0) + 'km, 고도 ' + Math.round(e.pos.y / 100) * 100 + 'm'; }
+function spawnFlight(size) {
+  const ang = rand(-1, 1), d = rand(16000, 19000), alt = rand(3000, 5200);
+  const p0 = new V3(player.pos.x + Math.sin(ang) * d, alt, player.pos.z - Math.cos(ang) * d), fwd = player.pos.clone().sub(p0).setY(0).normalize(), right = new V3(-fwd.z, 0, fwd.x);
+  const skKey = pickSkill(), side = Math.random() < .5 ? 1 : -1;
+  const shape = size >= 4 ? (Math.random() < .5 ? 'wall' : 'box') : 'pair', slots = FORM[shape];
+  const F = { m: [], lead: null, phase: 'cruise', t: 0, alt, shape, size, trailGo: size < 4, farT: 0, switchN: 0,
+    tactic: size === 1 ? 'single' : skKey === 'rookie' && Math.random() < .5 ? 'straight' : ['bracket', 'highlow', 'dragbag'][(Math.random() * 3) | 0] };
+  if (size >= 4) F.tactic = shape === 'box' ? 'bracket' : 'wall';
+  F.commitR = { single: 11000, straight: 12000, bracket: 15000, highlow: 16000, dragbag: 17000, wall: 15000 }[F.tactic];
+  for (let i = 0; i < size; i++) {
+    const s = slots[i] || [1500 * i, 0, 200 * i];
+    const pos = p0.clone().addScaledVector(right, s[0] * side).add(_av1.set(0, s[1], 0)).addScaledVector(fwd, -s[2]);
+    const e = spawnFighter(pos, fwd, i === 0 ? skKey : Math.random() < .7 ? skKey : pickSkill());
+    e.flight = F; e.slot.set(s[0] * side, s[1], s[2]); e.side = side; e.trailEl = shape === 'box' && i >= 2; e.state = i === 0 ? 'ingress' : 'formation';
+    F.m.push(e);
+  }
+  F.lead = F.m[0];
+  for (let i = 0; i + 1 < F.m.length; i += 2) { F.m[i].mate = F.m[i + 1]; F.m[i + 1].mate = F.m[i]; }   // 2기씩 짝(엘리먼트)
+  flights.push(F);
+  awacs('AWACS: 적 ' + size + '기 편대' + (shape === 'wall' ? '(벽 대형)' : shape === 'box' ? '(상자 대형)' : '') + ' — ' + braa(F.lead));
+  return F;
+}
+function commitFlight(F) { // 공격 개시: 편대장이 전술을 정해 각 기체에 역할 배정
+  F.phase = 'commit'; F.t = 0; F.farT = 0;
+  const live = F.m.filter(e => e.alive), el1 = live.filter(e => !e.trailEl), el2 = live.filter(e => e.trailEl);
+  if (F.rejoined) { F.tactic = live.length === 1 ? 'single' : ['bracket', 'highlow', 'dragbag'][(Math.random() * 3) | 0]; F.trailGo = true; el2.forEach(e => e.trailEl = false); el1.push(...el2.splice(0)); }
+  F.trailGo = !el2.length;
+  for (const e of live) { e.role = null; e.think = rand(0, .3); e.engaged = true; }
+  const t = el1.length < 2 && F.tactic !== 'wall' ? 'single' : F.tactic;
+  // 플레이어를 향한 축 기준으로 각 기체가 지금 있는 쪽(좌/우)으로 벌어지게 → 서로 길이 엇갈리지 않음
+  const cx = el1.reduce((a, e) => a + e.pos.x, 0) / el1.length, cz = el1.reduce((a, e) => a + e.pos.z, 0) / el1.length;
+  _av2.set(player.pos.x - cx, 0, player.pos.z - cz).normalize(); _ar2.set(-_av2.z, 0, _av2.x);
+  const lat = e => _ar2.x * (e.pos.x - cx) + _ar2.z * (e.pos.z - cz);
+  const sideIn = (a, b) => (lat(a) >= lat(b) ? 1 : -1);
+  if (t === 'single' || t === 'straight') { el1.forEach(e => e.state = 'engage'); awacs('AWACS: 적 편대 정면 돌입 — ' + braa(el1[0])); }
+  else if (t === 'bracket') { el1.forEach((e, i) => { e.state = 'bracket'; e.brSide = el1[i ^ 1] ? sideIn(e, el1[i ^ 1]) : 1; }); awacs('AWACS: 적 편대 좌우로 분리 — 협공(브래킷) 주의'); }
+  else if (t === 'wall') { const pairSide = (lat(el1[0]) + lat(el1[1] || el1[0])) >= (lat(el1[2] || el1[0]) + lat(el1[3] || el1[2] || el1[0])) ? 1 : -1;
+    el1.forEach((e, i) => { e.state = 'bracket'; e.brSide = i < 2 ? pairSide : -pairSide; e.brOff = el1[i ^ 1] ? (sideIn(e, el1[i ^ 1]) === e.brSide ? 900 : 0) : 0; }); awacs('AWACS: 적 4기 편대 둘로 갈라짐 — 양 측면 협공 주의'); }
+  else if (t === 'highlow') { el1.forEach((e, i) => e.state = i % 2 ? 'low' : 'high'); awacs('AWACS: 적 편대 고도 분리 — 고고도·저고도 동시 접근'); }
+  else if (t === 'dragbag') { el1[0].state = 'bait'; el1[1].state = 'bag'; el1[1].brSide = sideIn(el1[1], el1[0]); awacs('AWACS: 적기 1기 정면, 1기는 저고도로 측면 우회 중'); }
+  el2.forEach((e, i) => { e.state = 'trail'; e.brSide = i % 2 ? 1 : -1; });
+}
+function rejoinFlight(F) { // 재집결: 남은 기체가 편대장 주위로 모여 기지 상공 초계
+  F.phase = 'rejoin'; F.rejoined = true; F.farT = 0;
+  const live = F.m.filter(e => e.alive); F.lead = live[0];
+  live.forEach((e, i) => { e.role = null; e.trailEl = false; if (e.state === 'bugout') return; e.state = i === 0 ? 'cap' : 'formation'; e.slot.set(1500 * Math.ceil(i / 2) * (i % 2 ? 1 : -1), 100 * i, 150 * i); });
+  for (let i = 0; i < live.length; i++) live[i].mate = live[i ^ 1] || null;
+}
+function updateFlights(dt) {
+  const P = player, live = P.alive && !P.onGround && state === 'play';
+  for (const F of flights) {
+    F.m = F.m.filter(e => e.alive);
+    if (!F.m.length) continue;
+    if (!F.lead || !F.lead.alive) F.lead = F.m.find(e => e.state !== 'bugout') || F.m[0];
+    F.t += dt;
+    let dmin = 1e9, d1 = 1e9; for (const e of F.m) { const d = e.pos.distanceTo(P.pos); dmin = Math.min(dmin, d); if (!e.trailEl) d1 = Math.min(d1, d); }
+    if (F.phase === 'cruise') { if (live && (dmin < F.commitR || F.m.some(e => e.underFire > 0))) commitFlight(F); }
+    else if (F.phase === 'commit' && (d1 < 5000 || F.t > 45)) F.phase = 'merge';
+    else if (F.phase === 'rejoin') { if (live && dmin < 16000) commitFlight(F); }
+    if ((F.phase === 'commit' || F.phase === 'merge') && !F.trailGo && (d1 < 5000 || F.t > 25)) { // 후속 엘리먼트 투입
+      F.trailGo = true; const t = F.m.find(e => e.trailEl); if (t) awacs('AWACS: 후속 적기 ' + F.m.filter(e => e.trailEl).length + '기 접근 — ' + braa(t));
+    }
+    if (F.phase === 'merge' || F.phase === 'commit') { F.farT = (!live || dmin > 20000) ? F.farT + dt : 0; if (F.farT > 5) rejoinFlight(F); }
+  }
+  flights = flights.filter(F => F.m.length);
+  // 근접전 역할 교대: 교전기가 3초 넘게 방어 기동에 몰리면 지원기가 공격을 이어받음
+  for (const e of enemies) { const m = e.mate;
+    if (!e.alive || e.role !== 'eng' || !m || !m.alive || m.role !== 'sup' || !e.flight || e.flight.phase !== 'merge') continue;
+    if (((e.state === 'defensive' || e.state === 'missileDef') && gameTime - e.defSince > 3 && m.state !== 'defensive' && m.state !== 'missileDef') || (e.speed < 165 && m.speed > 220)) { e.role = 'sup'; m.role = 'eng'; m.think = 0; e.flight.switchN++; }
+  }
+  // 후방 경보: 적기가 6시 방향에서 기수를 들이댐
+  sixT -= dt;
+  if (live && sixT <= 0) {
+    const back = _av1.set(0, 0, 1).applyQuaternion(P.quat);
+    for (const e of enemies) {
+      if (!e.alive) continue; _av2.copy(e.pos).sub(P.pos); const d = _av2.length(); if (d > 2800) continue; _av2.divideScalar(d);
+      if (back.angleTo(_av2) < .75 && e.dir.angleTo(_av3.copy(_av2).negate()) < .5) { sixT = 7; showMsg(e.state === 'sandwich' ? 'CHECK SIX — 적 윙맨이 후방으로 (샌드위치)' : 'CHECK SIX — 후방에 적기!', 2, '#ff6a50'); break; }
+    }
+  }
+}
+const _av3 = new V3();
+function attackScore(e) { _av1.copy(player.pos).sub(e.pos); const d = _av1.length(); return -d / 1000 - e.dir.angleTo(_av1.normalize()) * 2 + e.speed / 150 + (e.state === 'defensive' || e.state === 'missileDef' ? -3 : 0); }
+function preMerge(e, F, dist) { // 교전 전: 대형 유지·각 전술 단계, 조건이 되면 교전으로 전환 (true면 이번 판단 유지)
+  if (!F) return false;
+  if (F.phase === 'cruise' || F.phase === 'rejoin') { if (e.state !== 'bugout') e.state = F.lead === e ? (F.phase === 'cruise' ? 'ingress' : 'cap') : 'formation'; return true; }
+  switch (e.state) {
+    case 'formation': case 'ingress': case 'cap': e.state = 'engage'; return false;
+    case 'trail': if (F.trailGo) e.state = 'bracket'; return true;
+    case 'bracket': if (dist < 6000 || e.underFire) { e.state = 'engage'; return false; } return true;
+    case 'high': case 'low': if (dist < 5500 || e.underFire) { e.state = 'engage'; return false; } return true;
+    case 'bait': // 미끼: 플레이어가 락온하거나 가까워지면 등을 돌려 끌어냄 → 측면의 동료가 공격
+      if ((player.airTarget === e && player.airLockT > .4) || dist < 7500 || e.underFire) {
+        e.state = 'drag'; e.stateT = rand(7, 10);
+        if (e.mate && e.mate.alive && e.mate.state === 'bag') { e.mate.state = 'engage'; e.mate.think = 0; awacs('AWACS: 적기 1기 이탈(드래그) — 미끼 주의, 측면 적기가 공격 전환'); }
+      }
+      return true;
+    case 'drag': if (e.stateT > 0 && dist < 16000) return true; e.state = 'engage'; return false;
+    case 'bag': if (dist < 6000 || e.underFire || !e.mate || !e.mate.alive) { e.state = 'engage'; return false; } return true;
+  }
+  return false;
+}
+function mutualSupport(e, dist) { // 근접전 상호 지원: 교전기는 공격, 지원기는 높은 측면에서 엄호·샌드위치, 상황에 따라 역할 교대
+  const F = e.flight, m = e.mate;
+  if (!F || F.phase !== 'merge' || !m || !m.alive || m.state === 'bugout' || m.state === 'trail') { e.role = 'eng'; return false; }
+  if (!e.role || !m.role || e.role === m.role) { const se = attackScore(e), sm = attackScore(m); e.role = se >= sm ? 'eng' : 'sup'; m.role = e.role === 'eng' ? 'sup' : 'eng'; }
+  if (e.role !== 'sup') return false;
+  _av1.set(0, 0, -1).applyQuaternion(player.quat); _av2.copy(m.pos).sub(player.pos); const dm = _av2.length();
+  if (dm < 3000 && _av1.angleTo(_av2.normalize()) < .45 && m.dir.dot(_av2) > .3) { e.state = 'sandwich'; return true; }   // 플레이어가 동료 꼬리를 쫓음 → 플레이어 6시로
+  if (dist < 2200 && e.dir.angleTo(_toP) < .45) { e.state = 'engage'; return true; }             // 기회 사격
+  e.state = 'support'; return true;
+}
+function defensiveSplit(e) { // 방어 분리: 붙어 있던 짝이 반대 방향으로 갈라져 한 기만 쫓게 만듦
+  const m = e.mate; if (!m || !m.alive || m.pos.distanceTo(e.pos) > 1600 || m.state === 'defensive' || m.state === 'missileDef') return;
+  e.breakSide = 1; m.breakSide = -1; m.state = 'defensive'; m.stateT = 2.5; m.defSince = gameTime; aiSay(e, '적 편대 방어 분리 — 좌우로 산개');
+}
 const _av1 = new V3(), _av2 = new V3(), _ar2 = new V3(), _al2 = new V3(), _aqi = new Q(), _aq2 = new Q(), _ae2 = new THREE.Euler(), _toP = new V3(), _des = new V3(), _aim = new V3();
+const ARMED_STATES = new Set(['engage', 'sandwich', 'support', 'bracket', 'bag', 'high', 'low', 'bait', 'yoyo']);
 function aiSay(e, text, col) { if (e.msgT > 0) return; e.msgT = 6; showMsg(text, 1.8, col || '#ff9a70'); }
 function aiThink(e) { // 상황 판단 (조종사 반응 속도마다 한 번)
-  const P = player; if (!P.alive) { e.state = 'patrol'; return; }
+  const P = player, F = e.flight;
+  if (!P.alive || P.onGround) { e.state = F && F.lead !== e && F.lead && F.lead.alive ? 'formation' : 'cap'; return; }
   _toP.copy(P.pos).sub(e.pos); const dist = _toP.length(), los = _toP.normalize();
   const pf = _av1.set(0, 0, -1).applyQuaternion(P.quat);
   const ata = e.dir.angleTo(los), threatAng = pf.angleTo(_av2.copy(los).negate()), behindMe = los.dot(e.dir) < -.2;
   const closure = -_av2.copy(P.vel).sub(e.vel).dot(los);
   const inc = missiles.find(m => m.owner === 'player' && m.target === e && m.pos.distanceTo(e.pos) < 4500);
   if (e.hp < 30) e.engaged = true;
-  if (inc) { e.state = 'missileDef'; e.mThreat = inc; return; }
+  if (inc) { if (e.state !== 'missileDef') e.defSince = gameTime; e.state = 'missileDef'; e.mThreat = inc; return; }
   if (e.state === 'bugout') return;
   if (e.hp <= 13 && Math.random() < .6) { e.state = 'bugout'; aiSay(e, '적기 피격 — 이탈 중'); return; }
-  if (e.state === 'formation') {
-    if (dist < 9000 || e.engaged || (e.lead && !e.lead.alive) || (e.lead && e.lead.state !== 'formation')) { e.state = e.lead ? 'split' : 'engage'; e.engaged = true; }
-    else return;
-  }
-  if (e.state === 'split' && dist > 3500 && !e.underFire) return;
-  if (e.rad > 0 && dist > 5000 && dist < 12000 && ata < .4 && e.missileCd <= 0) { // BVR 레이더 미사일 → 크랭크
+  const cold = e.state === 'formation' || e.state === 'ingress' || e.state === 'cap' || e.state === 'trail' || e.state === 'drag';
+  if (!cold && e.rad > 0 && dist > 5000 && dist < 12000 && ata < .4 && e.missileCd <= 0) { // BVR 레이더 미사일 → 크랭크 (사격 후 측면으로 틀어 추적 유지)
     e.rad--; e.missileCd = 9;
     launchMissile('enemy', 'erad', e.pos.clone().addScaledVector(e.dir, 9), e.dir, e.speed, P);
     showMsg('적 레이더 미사일 발사! 미사일과 직각으로 비행해 회피', 2.4, '#ff6a50');
-    e.state = 'crank'; e.stateT = rand(5, 8); e.crankSide = Math.random() < .5 ? 1 : -1; return;
+    e.state = 'crank'; e.stateT = rand(5, 8); e.crankSide = e.brSide || (Math.random() < .5 ? 1 : -1); return;
   }
   if (e.state === 'crank' && e.stateT > 0) return;
-  if ((behindMe && threatAng < .5 && dist < 2600) || e.underFire > 0) { if (e.state !== 'defensive') aiSay(e, '적기 급선회 회피'); e.state = 'defensive'; e.stateT = 2; return; }
+  if (preMerge(e, F, dist)) return;   // 편대 전술 (교전 전)
+  if ((behindMe && threatAng < .5 && dist < 2600) || e.underFire > 0) {
+    if (e.state !== 'defensive') { aiSay(e, '적기 급선회 회피'); e.defSince = gameTime; defensiveSplit(e); }
+    e.state = 'defensive'; e.stateT = 2; return;
+  }
   if (e.state === 'defensive' && e.stateT > 0) return;
+  e.breakSide = 0;
+  if (mutualSupport(e, dist)) return;   // 근접전 상호 지원 (지원기·샌드위치)
   if (dist < 700 && closure > 100 && ata < .7) { e.state = 'yoyo'; e.stateT = 1.4; return; }
   if (e.state === 'yoyo' && e.stateT > 0) return;
   if (e.speed < 160 && dist > 900) { e.state = 'extend'; e.stateT = rand(2.5, 4); return; }
@@ -2375,21 +2500,58 @@ function updateFighter(e, dt) {
   let vT = 240;
   const des = _des;
   switch (e.state) {
-    case 'formation':
-      if (e.lead && e.lead.alive) {
-        const L = e.lead; _ar2.set(1, 0, 0).applyQuaternion(L.quat);
-        _av1.copy(L.pos).addScaledVector(_ar2, 170 * e.side).addScaledVector(L.dir, -140);
-        const ahead = _av2.copy(_av1).sub(e.pos).dot(L.dir);
-        des.copy(_av1).addScaledVector(L.dir, 600).sub(e.pos).normalize(); vT = L.speed + clamp(ahead * .3, -40, 40);
-      } else { des.copy(P.pos).add(_av1.set(0, 600, 0)).sub(e.pos).normalize(); des.y = clamp(des.y, -.15, .15); des.normalize(); vT = 235; }
+    case 'formation': { // 편대장 기준 슬롯으로 위치 유지 (앞뒤 오차는 속도로, 좌우·상하는 방향으로 보정)
+      const F = e.flight, L = F && F.lead;
+      if (L && L.alive && L !== e) {
+        _av3.set(L.dir.x, 0, L.dir.z).normalize(); _ar2.set(-_av3.z, 0, _av3.x);
+        _av1.copy(L.pos).addScaledVector(_ar2, e.slot.x).add(_av2.set(0, e.slot.y, 0)).addScaledVector(_av3, -e.slot.z);
+        const ahead = _av2.copy(_av1).sub(e.pos).dot(_av3);
+        des.copy(_av1).addScaledVector(_av3, 700).sub(e.pos).normalize(); vT = clamp(L.speed + clamp(ahead * .25, -60, 60), 170, 360);
+        break;
+      }
+    } // 편대장이 없으면 초계로
+    case 'cap': { // 기지 상공 원형 초계
+      _av1.set(0, (e.flight && e.flight.alt) || 4500, BASE_Z + 2500).sub(e.pos); _av1.y = 0; const r = _av1.length(); _av1.divideScalar(r || 1);
+      des.crossVectors(UP, _av1).multiplyScalar(-1).addScaledVector(_av1, clamp((r - 6000) / 3000, -1, 1));
+      des.y = clamp((((e.flight && e.flight.alt) || 4500) - e.pos.y) / 800, -.25, .25); des.normalize(); vT = 230; break;
+    }
+    case 'ingress': { // 순항: 지상 관제 유도에 따라 플레이어 쪽으로, 고도 유지
+      des.copy(P.pos).sub(e.pos); des.y = 0; des.normalize(); des.y = clamp((((e.flight && e.flight.alt) || 4000) - e.pos.y) / 800, -.2, .2); des.normalize(); vT = 250; break;
+    }
+    case 'trail': { // 후속 엘리먼트: 선두보다 뒤에서 대기 비행
+      des.copy(P.pos).sub(e.pos); des.y = 0; des.normalize(); des.applyAxisAngle(UP, .35 * e.brSide); des.y = clamp((((e.flight && e.flight.alt) || 4000) - e.pos.y) / 800, -.2, .2); des.normalize(); vT = 205; break;
+    }
+    case 'bracket': case 'bag': { // 협공·우회: 플레이어 옆 기준점으로 벌어졌다가 측면에서 진입
+      const F = e.flight, L = F && F.lead && F.lead.alive ? F.lead : e;
+      _av2.copy(P.pos).sub(L.pos); _av2.y = 0; _av2.normalize(); _ar2.set(-_av2.z, 0, _av2.x);
+      const wide = (e.state === 'bag' ? 6000 : 4500) + (e.brOff || 0);
+      _av1.copy(P.pos).addScaledVector(_ar2, wide * e.brSide).addScaledVector(_av2, -800);
+      _av1.y = e.state === 'bag' ? terrainHeight(_av1.x, _av1.z) + 700 : Math.max(P.pos.y + 300, terrainHeight(_av1.x, _av1.z) + 800);
+      des.copy(_av1).sub(e.pos).normalize(); vT = e.state === 'bag' ? 300 : 285; break;
+    }
+    case 'high': { _av1.copy(P.pos); _av1.y = Math.min(P.pos.y + 3000, 9500); des.copy(_av1).sub(e.pos).normalize(); des.y *= 1.8; des.normalize(); vT = 270; break; }
+    case 'low': { _av1.copy(P.pos); _av1.y = Math.max(terrainHeight(P.pos.x, P.pos.z) + 600, P.pos.y - 2500); des.copy(_av1).sub(e.pos).normalize(); des.y *= 1.8; des.normalize(); vT = 300; break; }
+    case 'bait': des.copy(_toP); des.y = clamp(des.y, -.1, .1); des.normalize(); vT = 255; break;
+    case 'drag': des.copy(_toP).negate(); des.y = -.08; des.normalize(); vT = 360; break;   // 등을 돌려 최대 속도로 끌어냄
+    case 'support': { // 지원기: 플레이어 옆 2km, 900m 위에서 높은 위치 유지
+      _av2.set(P.vel.x, 0, P.vel.z); if (_av2.lengthSq() < 1) _av2.copy(_toP).setY(0); _av2.normalize(); _ar2.set(-_av2.z, 0, _av2.x);
+      const s = _ar2.dot(_av3.copy(e.pos).sub(P.pos)) >= 0 ? 1 : -1;
+      _av1.copy(P.pos).addScaledVector(_ar2, 2000 * s).addScaledVector(_av2, -500); _av1.y = Math.min(P.pos.y + 900, 10000);
+      des.copy(_av1).sub(e.pos).normalize(); vT = 285; break;
+    }
+    case 'sandwich': { // 동료를 쫓는 플레이어의 6시로: 앞쪽에 있으면 옆으로 돌아 뒤로 들어간 뒤 추격
+      _av2.set(0, 0, -1).applyQuaternion(P.quat); const front = _av3.copy(e.pos).sub(P.pos).dot(_av2);
+      if (front > -300 && dist > 700) { _ar2.crossVectors(_av2, UP).normalize(); const s = _ar2.dot(_av3.copy(e.pos).sub(P.pos)) >= 0 ? 1 : -1;
+        des.copy(P.pos).addScaledVector(_av2, -1600).addScaledVector(_ar2, 900 * s).sub(e.pos).normalize(); vT = 340; }
+      else { des.copy(P.pos).addScaledVector(P.vel, Math.min(dist / 900, 1.5)).sub(e.pos).normalize(); vT = clamp(P.speed + 40, 220, 340); }
       break;
-    case 'split': // 편대 분리: 반대쪽 측면에서 협공
-      _av1.crossVectors(_toP, UP).normalize().multiplyScalar(2400 * e.side);
-      des.copy(P.pos).add(_av1).add(_av2.set(0, 500, 0)).sub(e.pos).normalize(); vT = 270; break;
+    }
     case 'crank': des.copy(_toP).applyAxisAngle(UP, .87 * e.crankSide); des.y = clamp(des.y, -.1, .1); des.normalize(); vT = 260; break;
     case 'defensive': { // 공격자 쪽으로 급선회 + 불규칙 기동
-      _av1.crossVectors(UP, _toP).normalize(); if (_av1.dot(e.dir) < 0) _av1.negate();
-      des.copy(_av1).addScaledVector(_toP, .25); if (e.pos.y - terrainHeight(e.pos.x, e.pos.z) > 1500) des.y -= .25;
+      _av1.crossVectors(UP, _toP).normalize();
+      if (e.breakSide) { if (e.breakSide < 0) _av1.negate(); } else if (_av1.dot(e.dir) < 0) _av1.negate();   // 방어 분리 시 짝과 반대쪽으로
+      des.copy(_av1).addScaledVector(_toP, .25);
+      if (e.breakSide) des.y += e.breakSide > 0 ? .35 : -.3; else if (e.pos.y - terrainHeight(e.pos.x, e.pos.z) > 1500) des.y -= .25;
       e.jinkT -= dt; if (e.jinkT <= 0) { e.jinkT = rand(.5, 1.1); e.jink.set(rand(-1, 1), rand(-.6, .6), rand(-1, 1)).multiplyScalar(.7 * sk.jink); }
       if (dist < 1300) des.add(e.jink);
       des.normalize(); vT = 240; break;
@@ -2441,7 +2603,7 @@ function updateFighter(e, dt) {
   if (e.hp < 15) { e.smokeT -= dt; if (e.smokeT <= 0) { e.smokeT = .06; spawnP(e.pos, _pv.set(0, 1, 0), 3, 3, 16, 0x4a4846, .6, false); } }
   if (e.pos.y < terrainHeight(e.pos.x, e.pos.z) + 3 || buildingHit(e.pos.x, e.pos.y, e.pos.z)) { killFighter(e, true); return; }
   // 무장: 사격 해답이 좋을 때만 짧은 연사, 적외선 미사일은 주로 후방에서
-  if (P.alive && !P.onGround && (e.state === 'engage' || e.state === 'split')) {
+  if (P.alive && !P.onGround && ARMED_STATES.has(e.state)) {
     if (dist < 1100 && dist > 120 && e.ammo > 0) {
       _aim.copy(P.pos).addScaledVector(P.vel, dist / 950).sub(e.pos).normalize();
       const sol = e.dir.angleTo(_aim) < sk.gunCone;
@@ -2473,6 +2635,8 @@ function killFighter(e, silent, cause) {
   const burnt = burntMat || (burntMat = mat(0x24221f));
   e.mesh.traverse(c => { if (c.isSprite) c.visible = false; else if (c.isMesh) { if (c.material.blending === THREE.AdditiveBlending || c.material === JET.M.hot) c.visible = false; else c.material = burnt; } });
   if (!silent) fighterBreakup(e, cause === 'msl');
+  const m = e.mate; if (m && m.alive) { m.mate = null; m.role = 'eng';   // 짝을 잃은 기체: 신참은 절반 확률로 이탈
+    if (m.skKey === 'rookie' && Math.random() < .5 && m.state !== 'formation') { m.state = 'bugout'; awacs('AWACS: 적 윙맨이 짝을 잃고 이탈 중'); } }
   score += 300; kills++; showMsg(cause === 'msl' ? 'SPLASH! 적기 격추 +300' : '적기 격추! +300', 2, '#5dff8a');
   if (player.airTarget === e) { player.airTarget = null; player.airLockT = 0; }
 }
@@ -2962,7 +3126,7 @@ function updateGround(g, dt) {
 // ---------------- 웨이브 / 진행 ----------------
 function startWave() {
   wave++; const n = Math.min(1 + wave, 6);
-  let lead = null; for (let i = 0; i < n; i++) lead = i % 2 === 0 ? spawnFighter(null) : (spawnFighter(lead), null);
+  let left = n; while (left > 0) { const size = left >= 4 && wave >= 3 ? 4 : Math.min(2, left); spawnFlight(size); left -= size; }   // 2기·4기 편대
   showMsg('웨이브 ' + wave + ' — 적기 ' + n + '대 접근', 3, '#ffcc40');
 }
 function updateProgress(dt) {
@@ -3100,7 +3264,7 @@ function clearWorld() {
   for (const m of missiles) scene.remove(m.mesh);
   for (const b of bombs) scene.remove(b.mesh);
   for (const f of flares) scene.remove(f.sprite);
-  enemies = []; missiles = []; bullets = []; bombs = []; flares = [];
+  enemies = []; missiles = []; bullets = []; bombs = []; flares = []; flights = [];
   resetFX();
 }
 function startGame() {
@@ -3552,6 +3716,9 @@ function drawPCD(c) {
     const [sx, sz] = toS(0, BASE_Z); g.strokeStyle = PCG; g.lineWidth = 1.5; g.beginPath(); g.moveTo(sx, sz - 7); g.lineTo(sx + 6, sz + 4); g.lineTo(sx - 6, sz + 4); g.closePath(); g.stroke(); pcdText(g, 'TGT', sx + 9, sz, PCG, 10);
     for (const gt of grounds) { if (!gt.alive) continue; const [x, y] = toS(gt.pos.x, gt.pos.z); g.fillStyle = gt.type === 'sam' ? PCR : gt.type === 'aaa' ? PCA : '#c8b880'; g.fillRect(x - 2.5, y - 2.5, 5, 5); if (gt.type === 'sam') pcdText(g, 'S', x + 5, y - 6, PCR, 10); }
     for (const m of missiles) { const [x, y] = toS(m.pos.x, m.pos.z); g.fillStyle = m.owner === 'player' ? PCW : PCR; g.beginPath(); g.arc(x, y, 2.5, 0, 7); g.fill(); }
+    g.strokeStyle = 'rgba(255,90,74,.45)'; g.lineWidth = 1; g.setLineDash([3, 3]);
+    for (const e of enemies) if (e.alive && e.mate && e.mate.alive && e.mate.pos.distanceTo(e.pos) < 9000 && enemies.indexOf(e) < enemies.indexOf(e.mate)) { const [a1, b1] = toS(e.pos.x, e.pos.z), [a2, b2] = toS(e.mate.pos.x, e.mate.pos.z); g.beginPath(); g.moveTo(a1, b1); g.lineTo(a2, b2); g.stroke(); }
+    g.setLineDash([]);
     for (const e of enemies) { if (!e.alive) continue; const [x, y] = toS(e.pos.x, e.pos.z), sel = e === pl.airTarget;
       g.strokeStyle = sel ? PCW : PCR; g.lineWidth = sel ? 2 : 1.5; g.beginPath(); g.moveTo(x, y - 6); g.lineTo(x + 6, y); g.lineTo(x, y + 6); g.lineTo(x - 6, y); g.closePath(); g.stroke();
       const a = Math.atan2(e.dir.x, -e.dir.z) + th; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.sin(a) * 13, y - Math.cos(a) * 13); g.stroke();
@@ -4007,6 +4174,7 @@ function applyCamera(dt) {
 function step(dt) {
   gameTime += dt;
   updatePlayer(dt);
+  updateFlights(dt);
   for (const e of enemies) updateFighter(e, dt);
   enemies = enemies.filter(e => !e.dead);
   updateIADS(dt);
@@ -4022,7 +4190,7 @@ function step(dt) {
 }
 buildAirbase(); buildCockpit(); setupGround(); resetPlayer();
 requestAnimationFrame(frame);
-window.__game = { player, get enemies() { return enemies; }, get grounds() { return grounds; }, get missiles() { return missiles; }, get state() { return state; }, get time() { return gameTime; }, startGame, action, keys, spawnFighter, startWave, killFighter, hitfx: { chutes, chunks, CRACKS, ejectSeat, craters }, IADS, damageGround, areaDamage };
+window.__game = { player, get enemies() { return enemies; }, get grounds() { return grounds; }, get missiles() { return missiles; }, get state() { return state; }, get time() { return gameTime; }, startGame, action, keys, spawnFighter, startWave, killFighter, hitfx: { chutes, chunks, CRACKS, ejectSeat, craters }, IADS, damageGround, areaDamage, get flights() { return flights; }, spawnFlight };
 </script>
 </body>
 </html>
