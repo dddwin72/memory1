@@ -50,6 +50,9 @@
     background:rgba(10,20,15,.5);border:1.5px solid rgba(93,255,138,.6);color:var(--hud);font-size:13px;font-weight:700;display:none;font-family:inherit}
   #wingBtn{position:fixed;top:10px;right:calc(max(10px,var(--sr)) + 108px);z-index:15;height:40px;padding:0 10px;border-radius:10px;
     background:rgba(10,20,15,.5);border:1.5px solid rgba(111,211,255,.7);color:#bfe8ff;font-size:13px;font-weight:700;display:none;font-family:inherit}
+  #desigBtn{position:fixed;top:10px;right:calc(max(10px,var(--sr)) + 196px);z-index:15;height:40px;padding:0 10px;border-radius:10px;
+    background:rgba(10,20,15,.5);border:1.5px solid rgba(111,211,255,.7);color:#bfe8ff;font-size:13px;font-weight:700;display:none;font-family:inherit}
+  #desigBtn.on{background:rgba(60,150,200,.55);color:#fff}
   #pauseBtn{position:fixed;top:10px;right:max(10px,var(--sr));z-index:15;width:40px;height:40px;border-radius:10px;
     background:rgba(10,20,15,.5);border:1.5px solid rgba(93,255,138,.6);color:var(--hud);font-size:16px;font-weight:800;display:none}
 </style>
@@ -76,6 +79,7 @@
 <button id="pauseBtn" aria-label="일시정지">II</button>
 <button id="muteBtn" aria-label="소리 켜기/끄기">소리</button>
 <button id="wingBtn" aria-label="윙맨 명령">윙맨·자유</button>
+<button id="desigBtn" aria-label="윙맨 표적 지정">표적 지정</button>
 
 <div id="menu" class="overlay">
   <div class="card">
@@ -95,6 +99,7 @@
       <b>X</b><span>플레어 발사</span>
       <b>V</b><span>플레어 발사 + 자동 회피 기동</span>
       <b>T</b><span>윙맨 명령 전환 (자유 교전 → 지상 공격 → 편대 유지)</span>
+      <b>C</b><span>윙맨 표적 지정 — 기수 정면(락온)의 적기·지상 목표를 윙맨이 공격, 다시 누르면 해제</span>
       <b>마우스</b><span>화면 클릭 → 마우스 조종: 조준원 쪽으로 기체가 선회</span>
       <b>마우스 버튼</b><span>왼쪽 기관포 · 오른쪽 공대공 · 가운데 공대지 · 휠 추력</span>
       <b>P / Esc</b><span>일시정지 (Esc는 마우스 잠금 해제)</span>
@@ -103,7 +108,8 @@
     <div class="touchOnly" style="color:var(--ink);font-size:14px;line-height:1.55">
       <p style="color:var(--hud);margin:8px 0 4px"><b>스마트폰 조작</b> — 휴대폰을 가로로 눕혀 두 손으로 잡으세요. 세로로 들고 있어도 게임 화면은 가로로 돌아갑니다.</p>
       <p style="color:var(--ink)">왼손 <b>추력 레버</b>: 위로 밀면 가속(맨 위 = 애프터버너) / <b>스틱</b>: 위=상승 · 아래=하강 · 좌우=선회<br>
-      오른손 <b>기관포</b>(누르고 있기) · <b>공대공·레이더 미사일·공대지</b>(목표 록온 후) · <b>폭탄</b> · <b>플레어</b> · <b>회피</b></p>
+      오른손 <b>기관포</b>(누르고 있기) · <b>공대공·레이더 미사일·공대지</b>(목표 록온 후) · <b>폭탄</b> · <b>플레어</b> · <b>회피</b><br>
+      화면 위 <b>윙맨</b>: 명령 전환 · <b>표적 지정</b>: 기수 정면의 표적을 윙맨이 공격(다시 누르면 해제)</p>
     </div>
     <p>이륙: 추력 최대 → 속도 280km/h에서 기수 상승. 착륙 후 활주로에 정지하면 재무장·수리됩니다.</p>
     <button class="btn" id="startBtn">출격</button>
@@ -2342,11 +2348,29 @@ function spawnFighter(pos, dir, skKey, team) {
 }
 // ---------------- 아군 윙맨(2번기 오른쪽·3번기 왼쪽): 편대 이륙 → 합류 → 자유 교전/편대 유지, 대장기 엄호, 미사일 회피, 피격 시 귀환·교대 ----------------
 let allies = [], TG = null;   // TG: 지금 판단 중인 전투기의 표적 (플레이어 또는 상대편 전투기)
-const WING = { order: 'free', resp: { 2: 0, 3: 0 }, radioT: {}, lost: 0 };   // resp: 기체별 교대기 대기 시간
+const WING = { order: 'free', resp: { 2: 0, 3: 0 }, radioT: {}, lost: 0, desig: null, desigAir: false };   // resp: 기체별 교대기 대기 시간
 function radio(w, text, key, cd, own) { // 윙맨 무전 (같은 종류는 일정 시간 안에 반복하지 않음. own: 기체별로 따로 셈)
   const k = (key || text) + (own ? w.num : ''); if (WING.radioT[k] > gameTime) return; WING.radioT[k] = gameTime + (cd || 5); showMsg(w.num + '번기: ' + text, 2.4, '#bfe8ff');
 }
 function nearAlly(p) { let b = null, bd = 1e9; for (const a of allies) if (a.alive && a.state !== 'wtakeoff') { const d = a.pos.distanceTo(p); if (d < bd) { bd = d; b = a; } } return b; }
+function desigBtnLabel() { const b = document.getElementById('desigBtn'); if (b) { b.textContent = WING.desig ? '지정 해제' : '표적 지정'; b.classList.toggle('on', !!WING.desig); } }
+function wingCan(w, t, air) { return air ? (w.ir > 0 || w.ammo > 0) : (w.agm > 0 || (t.type !== 'bldg' && w.ammo > 150 && w.hp > 28)); }   // 그 표적을 공격할 무장이 있는가
+function desigName(t) { return WING.desigAir ? '적기(' + t.sk.label + ')' : GSPEC[t.type].name; }
+function clearDesig(msg) { if (!WING.desig) return; WING.desig = null; desigBtnLabel(); for (const w of allies) if (w.alive) w.selT = 0; if (msg) showMsg(msg, 2.4, '#bfe8ff'); }
+function designateTarget() { // 윙맨 표적 지정: 기수(조준점)에 가장 가까운 표적 — 락온·추적 중인 표적 우선, 없으면 기수 ±9° 안의 먼 표적. 지정 중에 다시 누르면 해제
+  const P = player; if (!P.alive) return;
+  const ws = allies.filter(a => a.alive && a.state !== 'wtakeoff' && a.state !== 'bugout'), who = ws.map(a => a.num).join('·') + '번기';
+  if (WING.desig) { clearDesig('윙맨에게: 표적 지정 해제 — "' + (ws.length ? who + ', ' : '') + '원래 임무로 복귀"'); return; }
+  if (!ws.length) { showMsg('지정을 받을 윙맨이 없습니다', 2, '#ffcc40'); return; }
+  const fwd = _fwd(); let t = null, air = false, ba = 1e9;
+  const cand = (o, isAir, bias) => { if (!o || !o.alive) return; const a = fwd.angleTo(_lv.copy(o.pos).sub(P.pos)) - bias; if (a < ba) { ba = a; t = o; air = isAir; } };
+  cand(P.radLockT > 0 ? P.radTarget : null, true, .06); cand(P.airTarget, true, .06); cand(P.gndTarget, false, 0);
+  if (!t) { ba = .16; for (const e of enemies) if (e.pos.distanceTo(P.pos) < 25000) cand(e, true, .03); for (const g of grounds) if (g.pos.distanceTo(P.pos) < 18000) cand(g, false, 0); }
+  if (!t) { showMsg('지정할 표적이 없습니다 — 표적을 기수 정면에 두고 누르세요', 2.2, '#ffcc40'); return; }
+  if (!ws.some(w => wingCan(w, t, air))) { showMsg('윙맨 무장 부족 — 이 표적은 공격할 수 없습니다', 2.2, '#ffcc40'); return; }
+  WING.desig = t; WING.desigAir = air; for (const w of ws) w.selT = 0; desigBtnLabel();
+  showMsg('윙맨에게: 표적 지정 — ' + desigName(t) + ' ' + (t.pos.distanceTo(P.pos) / 1000).toFixed(1) + 'km — "' + who + ', 지정 표적 공격한다"', 2.8, '#bfe8ff');
+}
 function wingBtnLabel() { const b = document.getElementById('wingBtn'); if (b) b.textContent = '윙맨·' + { free: '자유', ground: '지상', form: '편대' }[WING.order]; }
 function spawnWingman(air, num) {
   num = num || 2; const sd = num === 2 ? 1 : -1;   // 2번기: 대장기 오른쪽, 3번기: 왼쪽
@@ -2364,35 +2388,39 @@ function setWingOrder(o) {
   const ws = allies.filter(a => a.alive), who = ws.map(a => a.num).join('·') + '번기';
   showMsg(ws.length ? { free: '윙맨에게: 자유 교전 (적기 우선, 대장기 근처 지상 목표 지원) — "' + who + ', 교전한다"', ground: '윙맨에게: 지상 공격 (방공망 우선, 단독 진입) — "' + who + ', 지상 목표 공격한다"', form: '윙맨에게: 편대 유지 — "' + who + ', 편대로 복귀"' }[WING.order] : '윙맨이 없습니다', 2.6, '#bfe8ff');
   for (const w of ws) { w.selT = 0; if (WING.order === 'form') w.gtgt = null; }
-  wingBtnLabel();
+  WING.desig = null; desigBtnLabel(); wingBtnLabel();   // 새 명령을 내리면 표적 지정은 해제
 }
 function wingSelect(w) { // 표적 선택: 대장기 뒤를 노리는 적 최우선, 대장기가 락온한 표적은 양보, 그다음 가까운 적
   if (w.state === 'bugout') { w.tgt = null; w.gtgt = null; return; }
   const P = player, pf = _av2.set(0, 0, -1).applyQuaternion(P.quat); let best = null, bs = -1e9, bestThreat = false;
+  const D = WING.desig && WING.desig.alive ? WING.desig : null, dA = D && WING.desigAir ? D : null, dG = D && !WING.desigAir && wingCan(w, D, false) ? D : null;   // 대장기가 지정한 표적 (명령보다 우선)
   for (const e of enemies) {
     if (!e.alive) continue;
     const dw = e.pos.distanceTo(w.pos); _av1.copy(P.pos).sub(e.pos); const dp = _av1.length(); _av1.divideScalar(dp || 1);
     const threat = P.alive && !P.onGround && dp < 3200 && e.dir.dot(_av1) > .8 && pf.dot(_av1) > .2;   // 적이 대장기 뒤쪽에서 기수를 들이댐
     if (w.ir <= 0 && w.ammo <= 0) continue;
-    if (WING.order !== 'free' && !threat && !(dw < 2200 && e.tgt === w)) continue;                   // 편대 유지·지상 공격: 위협과 자기 방어만
-    if (dp > 13000 && dw > 9000) continue;
-    const s = -dw / 1000 + (threat ? 8 : 0) + (e === w.tgt ? 1.5 : 0) + (e === P.airTarget && P.airLockT > AIR_LOCK ? -2 : 0) + (e.tgt === w ? 2 : 0)
-      - (!threat && allies.some(o => o !== w && o.alive && o.tgt === e) ? 2.5 : 0);   // 다른 윙맨이 맡은 적기는 되도록 피함 (표적 분담)
+    if (e !== dA) {
+      if ((WING.order !== 'free' || dG) && !threat && !(dw < 2200 && e.tgt === w)) continue;         // 편대 유지·지상 공격·지상 표적 지정: 위협과 자기 방어만
+      if (dp > 13000 && dw > 9000) continue;
+    }
+    const s = -dw / 1000 + (threat ? 8 : 0) + (e === w.tgt ? 1.5 : 0) + (e === P.airTarget && P.airLockT > AIR_LOCK ? -2 : 0) + (e.tgt === w ? 2 : 0) + (e === dA ? 30 : 0)
+      - (!threat && e !== dA && allies.some(o => o !== w && o.alive && o.tgt === e) ? 2.5 : 0);   // 다른 윙맨이 맡은 적기는 되도록 피함 (표적 분담)
     if (s > bs) { bs = s; best = e; bestThreat = threat; }
   }
   if (best !== w.tgt) {
     w.tgt = best; w.think = 0;
-    if (best) radio(w, bestThreat ? '대장기 뒤의 적기를 맡는다!' : '적기 포착, 교전한다', 'tgt', 6);
+    if (best) { if (best === dA) radio(w, '지정 표적 공격한다', 'dtgt', 6, true); else radio(w, bestThreat ? '대장기 뒤의 적기를 맡는다!' : '적기 포착, 교전한다', 'tgt', 6); }
   }
   // 지상 목표: 맡은 적기가 없을 때. 지상 공격 명령이면 항상, 자유 교전이면 대장기가 적 기지 근처에 있고 주변에 적기가 없을 때
   let g = null;
-  if (!best && WING.order !== 'form' && w.state !== 'gegress' && (w.agm > 0 || (WING.order === 'ground' && w.ammo > 150 && w.hp > 28))) {   // 미사일이 떨어지면 기총 소사는 '지상 공격' 명령일 때만 (기체 손상이 크면 중단)
+  if (!best && dG && w.state !== 'gegress' && !(dG.wingMsl && !dG.wingMsl.dead) && (w.gtgt === dG || !allies.some(o => o !== w && o.alive && o.gtgt === dG && o.agm > 0))) g = dG;   // 지정 지상 표적: 한 대가 맡고, 미사일이 날아가는 동안은 기다림
+  else if (!best && WING.order !== 'form' && w.state !== 'gegress' && (w.agm > 0 || (WING.order === 'ground' && w.ammo > 150 && w.hp > 28))) {   // 미사일이 떨어지면 기총 소사는 '지상 공격' 명령일 때만 (기체 손상이 크면 중단)
     const strike = WING.order === 'ground' || (P.alive && !P.onGround && !enemies.some(e => e.alive && e.pos.distanceTo(P.pos) < 12000));
     if (strike) g = wingSelectGround(w, WING.order === 'free');
   }
   if (best || w.state === 'gegress') return;
   if (g !== w.gtgt) { w.gtgt = g; w.think = 0;
-    if (g) radio(w, '지상 목표 공격 진입 — ' + GSPEC[g.type].name, 'gtgt', 6, true); else if (w.state !== 'wform') radio(w, '편대로 복귀한다', 'rejoin', 8, true); }
+    if (g) radio(w, (g === dG ? '지정 표적 공격 진입 — ' : '지상 목표 공격 진입 — ') + GSPEC[g.type].name, 'gtgt', 6, true); else if (w.state !== 'wform') radio(w, '편대로 복귀한다', 'rejoin', 8, true); }
 }
 function wingSelectGround(w, support) { // 방공망 제압 우선: SAM > 레이더 > 대공포 > 나머지. 대장기가 락온한 목표와 이미 미사일이 날아가는 목표는 피함
   let best = null, bs = -1e9;
@@ -2454,6 +2482,10 @@ function updateWingman(w, dt) {
 function updateAllies(dt) {
   for (const w of allies) updateWingman(w, dt);
   allies = allies.filter(w => !w.dead);
+  if (WING.desig) { const D = WING.desig;   // 지정 표적이 격파되거나 공격할 무장이 남지 않으면 지정 해제
+    if (!D.alive) clearDesig();
+    else if ((WING.desigT = (WING.desigT || 0) + dt) > 1) { WING.desigT = 0; if (!allies.some(w => w.alive && w.state !== 'bugout' && wingCan(w, D, WING.desigAir))) clearDesig('윙맨 무장 소진 — 표적 지정 해제'); }
+  }
   if (state === 'play' && player.tookOff) for (const n of [2, 3]) if (!allies.some(w => w.num === n && w.alive)) { // 윙맨을 잃으면 잠시 뒤 그 자리의 교대기가 기지에서 올라옴
     WING.resp[n] -= dt;
     if (WING.resp[n] <= 0) { WING.resp[n] = 60; spawnWingman(true, n); awacs('AWACS: 교대 윙맨(' + n + '번기) 이륙 — 대장기에 합류 중'); }
@@ -3372,6 +3404,11 @@ function updatePlayer(dt) {
   }
   updateLocks(dt);
 }
+function desigMark(g, x, y, r) { // 윙맨 지정 표적 표시: 하늘색 모서리 괄호 + '윙맨 표적'
+  const k = r * .5; g.save(); g.strokeStyle = '#6fd3ff'; g.lineWidth = 2; g.beginPath();
+  for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { g.moveTo(x + sx * r, y + sy * (r - k)); g.lineTo(x + sx * r, y + sy * r); g.lineTo(x + sx * (r - k), y + sy * r); }
+  g.stroke(); g.restore(); txt('◀ 윙맨 표적', x + r + 5, y, 10, '#6fd3ff');
+}
 const _lv = new V3();
 function updateLocks(dt) {
   const fwd = _fwd();
@@ -3624,7 +3661,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyP' || e.code === 'Escape') { togglePause(); return; }
   if (e.code === 'KeyM') { setMuted(!muted); return; }
   if (state !== 'play') return;
-  action({ KeyF: 'aam', KeyR: 'arm', KeyT: 'wing', KeyG: 'agm', KeyB: 'bomb', KeyX: 'flare', KeyQ: 'breakL', KeyE: 'breakR', KeyV: 'flareBreak' }[e.code]);
+  action({ KeyF: 'aam', KeyR: 'arm', KeyT: 'wing', KeyC: 'desig', KeyG: 'agm', KeyB: 'bomb', KeyX: 'flare', KeyQ: 'breakL', KeyE: 'breakR', KeyV: 'flareBreak' }[e.code]);
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
 // ---------------- 마우스 조종: 화면 클릭 → 포인터 잠금, 마우스로 조준원을 움직이면 기체가 그 방향으로 자동 선회 ----------------
@@ -3681,7 +3718,7 @@ function action(a) {
   if (!a || state !== 'play') return;
   if (a === 'aam') fireAAM(); else if (a === 'arm') fireARM(); else if (a === 'agm') fireAGM(); else if (a === 'bomb') dropBomb();
   else if (a === 'flare') fireFlare(); else if (a === 'breakL') breakTurn(-1); else if (a === 'breakR') breakTurn(1);
-  else if (a === 'flareBreak') flareBreak(); else if (a === 'wing') setWingOrder();
+  else if (a === 'flareBreak') flareBreak(); else if (a === 'wing') setWingOrder(); else if (a === 'desig') designateTarget();
 }
 const touchEl = document.getElementById('touch');
 const stickEl = document.getElementById('stick'), knob = document.getElementById('knob');
@@ -3717,6 +3754,7 @@ for (const el of document.querySelectorAll('.tb')) {
 document.getElementById('pauseBtn').addEventListener('click', togglePause);
 document.getElementById('muteBtn').addEventListener('click', () => setMuted(!muted));
 document.getElementById('wingBtn').addEventListener('click', () => action('wing'));
+document.getElementById('desigBtn').addEventListener('click', () => action('desig'));
 
 // ---------------- 게임 흐름 ----------------
 const menuEl = document.getElementById('menu'), pauseEl = document.getElementById('pauseMenu'), endEl = document.getElementById('endMenu');
@@ -3726,7 +3764,7 @@ function clearWorld() {
   for (const b of bombs) scene.remove(b.mesh);
   for (const f of flares) scene.remove(f.sprite);
   for (const w of allies) scene.remove(w.mesh);
-  enemies = []; missiles = []; bullets = []; bombs = []; flares = []; flights = []; allies = []; WING.order = 'free'; WING.resp = { 2: 0, 3: 0 }; WING.radioT = {}; WING.lost = 0; wingBtnLabel();
+  enemies = []; missiles = []; bullets = []; bombs = []; flares = []; flights = []; allies = []; WING.order = 'free'; WING.resp = { 2: 0, 3: 0 }; WING.radioT = {}; WING.lost = 0; WING.desig = null; wingBtnLabel(); desigBtnLabel();
   resetFX();
 }
 let wakeLock = null;
@@ -3751,7 +3789,7 @@ function startGame() {
   state = 'play';
   menuEl.classList.add('hidden'); pauseEl.classList.add('hidden'); endEl.classList.add('hidden');
   touchEl.classList.toggle('on', isTouch);
-  document.getElementById('pauseBtn').style.display = 'block'; document.getElementById('muteBtn').style.display = 'block'; document.getElementById('wingBtn').style.display = 'block'; setMuted(muted);
+  document.getElementById('pauseBtn').style.display = 'block'; document.getElementById('muteBtn').style.display = 'block'; document.getElementById('wingBtn').style.display = 'block'; document.getElementById('desigBtn').style.display = 'block'; setMuted(muted);
   showMsg('활주로 정렬 완료. ' + (isTouch ? '왼쪽 추력 레버를 끝까지 올려' : 'W 키로') + ' 추력 최대!', 5, '#5dff8a');
 }
 function togglePause() {
@@ -3905,6 +3943,8 @@ function drawHUD(dt) {
       }
     }
   }
+  if (WING.desig && WING.desig.alive && WING.desigAir) { // 윙맨 지정 표적(적기): 하늘색 모서리 괄호
+    proj(WING.desig.pos, P); if (P.on && P.x > -50 && P.x < W + 50 && P.y > -50 && P.y < H + 50) desigMark(g, P.x, P.y, clamp(2000 / WING.desig.pos.distanceTo(player.pos) * 14, 12, 34) + 7); }
   for (const w of allies) { // 아군 윙맨
     if (!w.alive) continue;
     proj(w.pos, P); const d = w.pos.distanceTo(player.pos);
@@ -3913,8 +3953,9 @@ function drawHUD(dt) {
   }
   for (const gt of grounds) {
     if (!gt.alive) continue;
-    const d = gt.pos.distanceTo(player.pos); if (d > 14000) continue;
+    const d = gt.pos.distanceTo(player.pos); if (d > 14000 && gt !== WING.desig) continue;
     proj(gt.pos, P); if (!P.on) continue;
+    if (gt === WING.desig) desigMark(g, P.x, P.y, 20);
     const isAD = gt.type === 'aaa' || gt.type === 'sam';
     g.strokeStyle = isAD ? '#ffb040' : '#d8c070';
     const s = 7; g.beginPath(); g.moveTo(P.x, P.y - s); g.lineTo(P.x + s, P.y + s * .8); g.lineTo(P.x - s, P.y + s * .8); g.closePath(); g.stroke();
@@ -4060,7 +4101,7 @@ function drawHUD(dt) {
     const st = w.state === 'wtakeoff' ? ['이륙 중', '이륙'] : w.state === 'bugout' ? ['귀환 중', '귀환'] : w.state === 'missileDef' || w.state === 'radarDef' ? ['미사일 회피', '회피'] : w.tgt ? ['교전 중', '교전'] : w.state === 'gattack' || w.state === 'gegress' ? ['지상 공격', '지상'] : ['편대', '편대'];
     txt(n + '번기 ' + (isTouch ? st[1] + ' · A' + w.ir + ' G' + w.agm : st[0] + ' · AAM ' + w.ir + ' · AGM ' + w.agm), lx, y, 11, w.hp <= 28 ? '#ffcc40' : '#9fdcff');   // 손상이 크면 노란색
   }
-  if (!isTouch) txt('윙맨 명령: ' + { free: '자유 교전', ground: '지상 공격', form: '편대 유지' }[WING.order], lx, ly + 98, 11, '#9fdcff');
+  if (!isTouch) txt('윙맨 명령: ' + { free: '자유 교전', ground: '지상 공격', form: '편대 유지' }[WING.order] + (WING.desig && WING.desig.alive ? ' · 지정: ' + desigName(WING.desig) : ''), lx, ly + 98, 11, '#9fdcff');
 
 
   // 메시지
@@ -4215,7 +4256,8 @@ function drawPCD(c) {
     const [hx, hz] = toS(0, RW_Z); g.strokeStyle = PCC; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(cx, cy); g.lineTo(hx, hz); g.stroke(); g.setLineDash([]);
     g.fillStyle = PCC; g.beginPath(); g.arc(hx, hz, 5, 0, 7); g.fill(); pcdText(g, 'HOME', hx + 8, hz, PCC, 10);
     const [sx, sz] = toS(0, BASE_Z); g.strokeStyle = PCG; g.lineWidth = 1.5; g.beginPath(); g.moveTo(sx, sz - 7); g.lineTo(sx + 6, sz + 4); g.lineTo(sx - 6, sz + 4); g.closePath(); g.stroke(); pcdText(g, 'TGT', sx + 9, sz, PCG, 10);
-    for (const gt of grounds) { if (!gt.alive) continue; const [x, y] = toS(gt.pos.x, gt.pos.z); g.fillStyle = gt.type === 'sam' ? PCR : gt.type === 'aaa' ? PCA : '#c8b880'; g.fillRect(x - 2.5, y - 2.5, 5, 5); if (gt.type === 'sam') pcdText(g, 'S', x + 5, y - 6, PCR, 10); }
+    for (const gt of grounds) { if (!gt.alive) continue; const [x, y] = toS(gt.pos.x, gt.pos.z); g.fillStyle = gt.type === 'sam' ? PCR : gt.type === 'aaa' ? PCA : '#c8b880'; g.fillRect(x - 2.5, y - 2.5, 5, 5); if (gt.type === 'sam') pcdText(g, 'S', x + 5, y - 6, PCR, 10);
+      if (gt === WING.desig) { g.strokeStyle = PCC; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 8, 0, 7); g.stroke(); } }
     for (const m of missiles) { const [x, y] = toS(m.pos.x, m.pos.z); g.fillStyle = m.owner !== 'enemy' ? PCW : PCR; g.beginPath(); g.arc(x, y, 2.5, 0, 7); g.fill(); }
     g.strokeStyle = 'rgba(255,90,74,.45)'; g.lineWidth = 1; g.setLineDash([3, 3]);
     for (const e of enemies) if (e.alive && e.mate && e.mate.alive && e.mate.pos.distanceTo(e.pos) < 9000 && enemies.indexOf(e) < enemies.indexOf(e.mate)) { const [a1, b1] = toS(e.pos.x, e.pos.z), [a2, b2] = toS(e.mate.pos.x, e.mate.pos.z); g.beginPath(); g.moveTo(a1, b1); g.lineTo(a2, b2); g.stroke(); }
@@ -4223,9 +4265,10 @@ function drawPCD(c) {
     for (const e of enemies) { if (!e.alive) continue; const [x, y] = toS(e.pos.x, e.pos.z), sel = e === pl.airTarget || (e === pl.radTarget && pl.radLockT > RAD_LOCK);
       g.strokeStyle = sel ? PCW : PCR; g.lineWidth = sel ? 2 : 1.5; g.beginPath(); g.moveTo(x, y - 6); g.lineTo(x + 6, y); g.lineTo(x, y + 6); g.lineTo(x - 6, y); g.closePath(); g.stroke();
       const a = Math.atan2(e.dir.x, -e.dir.z) + th; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.sin(a) * 13, y - Math.cos(a) * 13); g.stroke();
-      pcdText(g, String(Math.round(e.pos.y / 100)).padStart(2, '0') + ' ' + e.sk.label, x + 8, y + 9, sel ? PCW : PCR, 10); }
+      pcdText(g, String(Math.round(e.pos.y / 100)).padStart(2, '0') + ' ' + e.sk.label, x + 8, y + 9, sel ? PCW : PCR, 10);
+      if (e === WING.desig) { g.strokeStyle = PCC; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 11, 0, 7); g.stroke(); } }
     for (const w of allies) { if (!w.alive) continue; const [x, y] = toS(w.pos.x, w.pos.z), a = Math.atan2(w.dir.x, -w.dir.z) + th;   // 윙맨: 하늘색 원 + 진행 방향
-      g.strokeStyle = PCC; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 5, 0, 7); g.moveTo(x, y); g.lineTo(x + Math.sin(a) * 12, y - Math.cos(a) * 12); g.stroke(); pcdText(g, '2', x + 8, y + 8, PCC, 10); }
+      g.strokeStyle = PCC; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 5, 0, 7); g.moveTo(x, y); g.lineTo(x + Math.sin(a) * 12, y - Math.cos(a) * 12); g.stroke(); pcdText(g, String(w.num), x + 8, y + 8, PCC, 10); }
     g.fillStyle = PCW; g.beginPath(); g.moveTo(cx, cy - 8); g.lineTo(cx + 6, cy + 6); g.lineTo(cx, cy + 3); g.lineTo(cx - 6, cy + 6); g.closePath(); g.fill();
     g.restore();
     portalHead(g, X, Wp, 'TSD 16  ' + String(Math.round(hdg)).padStart(3, '0') + '°', ['MAP', 'THRT', 'DCLT']);
