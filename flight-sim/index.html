@@ -94,7 +94,7 @@
       <b>B</b><span>폭탄 투하 (HUD 원형 조준점이 착탄 지점)</span>
       <b>X</b><span>플레어 발사</span>
       <b>V</b><span>플레어 발사 + 자동 회피 기동</span>
-      <b>T</b><span>윙맨 명령 전환 (자유 교전 ↔ 편대 유지)</span>
+      <b>T</b><span>윙맨 명령 전환 (자유 교전 → 지상 공격 → 편대 유지)</span>
       <b>마우스</b><span>화면 클릭 → 마우스 조종: 조준원 쪽으로 기체가 선회</span>
       <b>마우스 버튼</b><span>왼쪽 기관포 · 오른쪽 공대공 · 가운데 공대지 · 휠 추력</span>
       <b>P / Esc</b><span>일시정지 (Esc는 마우스 잠금 해제)</span>
@@ -2349,34 +2349,56 @@ function radio(text, key, cd) { // 윙맨 무전 (같은 종류는 일정 시간
 function spawnWingman(air) {
   const start = air ? new V3(300, 900, RW_Z - 2500) : new V3(18, 2.7, RW_Z0 - 55), dir = new V3(0, 0, -1);
   const w = spawnFighter(start, dir, 'vet', 'ally');
-  w.hp = 60; w.ir = 4; w.rad = 0; w.ammo = 600; w.flares = 8; w.chaff = 8; w.tgt = null; w.selT = 0; w.missileCd = 2;
+  w.hp = 60; w.ir = 4; w.agm = 4; w.rad = 0; w.ammo = 600; w.flares = 8; w.chaff = 8; w.tgt = null; w.gtgt = null; w.selT = 0; w.missileCd = 2;
   if (air) { w.state = 'wform'; w.speed = 230; w.vel.copy(dir).multiplyScalar(230); }
   else { w.state = 'wtakeoff'; w.speed = 0; w.vel.set(0, 0, 0); w.thr = .3; w.rolling = false; w.rollT = 0; w.pitch = 0; }
   w.mesh.position.copy(w.pos); w.mesh.quaternion.copy(w.quat);
   return w;
 }
 function setWingOrder(o) {
-  WING.order = o || (WING.order === 'free' ? 'form' : 'free');
+  WING.order = o || { free: 'ground', ground: 'form', form: 'free' }[WING.order];   // 자유 교전 → 지상 공격 → 편대 유지
   const w = allies.find(a => a.alive);
-  showMsg(w ? (WING.order === 'free' ? '윙맨에게: 자유 교전 — "2번기, 교전한다"' : '윙맨에게: 편대 유지 — "2번기, 편대로 복귀"') : '윙맨이 없습니다', 2.2, '#bfe8ff');
-  if (w) w.selT = 0;
+  showMsg(w ? { free: '윙맨에게: 자유 교전 (적기 우선, 대장기 근처 지상 목표 지원) — "2번기, 교전한다"', ground: '윙맨에게: 지상 공격 (방공망 우선, 단독 진입) — "2번기, 지상 목표 공격한다"', form: '윙맨에게: 편대 유지 — "2번기, 편대로 복귀"' }[WING.order] : '윙맨이 없습니다', 2.6, '#bfe8ff');
+  if (w) { w.selT = 0; if (WING.order === 'form') w.gtgt = null; }
 }
 function wingSelect(w) { // 표적 선택: 대장기 뒤를 노리는 적 최우선, 대장기가 락온한 표적은 양보, 그다음 가까운 적
-  if (w.state === 'bugout' || (w.ir <= 0 && w.ammo <= 0)) { w.tgt = null; return; }
+  if (w.state === 'bugout') { w.tgt = null; w.gtgt = null; return; }
   const P = player, pf = _av2.set(0, 0, -1).applyQuaternion(P.quat); let best = null, bs = -1e9, bestThreat = false;
   for (const e of enemies) {
     if (!e.alive) continue;
     const dw = e.pos.distanceTo(w.pos); _av1.copy(P.pos).sub(e.pos); const dp = _av1.length(); _av1.divideScalar(dp || 1);
     const threat = P.alive && !P.onGround && dp < 3200 && e.dir.dot(_av1) > .8 && pf.dot(_av1) > .2;   // 적이 대장기 뒤쪽에서 기수를 들이댐
-    if (WING.order === 'form' && !threat && !(dw < 1800 && e.tgt === w)) continue;                   // 편대 유지: 위협만 처리
+    if (w.ir <= 0 && w.ammo <= 0) continue;
+    if (WING.order !== 'free' && !threat && !(dw < 2200 && e.tgt === w)) continue;                   // 편대 유지·지상 공격: 위협과 자기 방어만
     if (dp > 13000 && dw > 9000) continue;
     const s = -dw / 1000 + (threat ? 8 : 0) + (e === w.tgt ? 1.5 : 0) + (e === P.airTarget && P.airLockT > AIR_LOCK ? -2 : 0) + (e.tgt === w ? 2 : 0);
     if (s > bs) { bs = s; best = e; bestThreat = threat; }
   }
   if (best !== w.tgt) {
     w.tgt = best; w.think = 0;
-    if (best) radio(bestThreat ? '2번기: 대장기 뒤의 적기를 맡는다!' : '2번기: 적기 포착, 교전한다', 'tgt', 6); else if (w.state !== 'wform') radio('2번기: 편대로 복귀한다', 'rejoin', 8);
+    if (best) radio(bestThreat ? '2번기: 대장기 뒤의 적기를 맡는다!' : '2번기: 적기 포착, 교전한다', 'tgt', 6);
   }
+  // 지상 목표: 맡은 적기가 없을 때. 지상 공격 명령이면 항상, 자유 교전이면 대장기가 적 기지 근처에 있고 주변에 적기가 없을 때
+  let g = null;
+  if (!best && WING.order !== 'form' && w.state !== 'gegress' && (w.agm > 0 || (WING.order === 'ground' && w.ammo > 150 && w.hp > 28))) {   // 미사일이 떨어지면 기총 소사는 '지상 공격' 명령일 때만 (기체 손상이 크면 중단)
+    const strike = WING.order === 'ground' || (P.alive && !P.onGround && !enemies.some(e => e.alive && e.pos.distanceTo(P.pos) < 12000));
+    if (strike) g = wingSelectGround(w, WING.order === 'free');
+  }
+  if (best || w.state === 'gegress') return;
+  if (g !== w.gtgt) { w.gtgt = g; w.think = 0;
+    if (g) radio('2번기: 지상 목표 공격 진입 — ' + GSPEC[g.type].name, 'gtgt', 6); else if (w.state !== 'wform') radio('2번기: 편대로 복귀한다', 'rejoin', 8); }
+}
+function wingSelectGround(w, support) { // 방공망 제압 우선: SAM > 레이더 > 대공포 > 나머지. 대장기가 락온한 목표와 이미 미사일이 날아가는 목표는 피함
+  let best = null, bs = -1e9;
+  for (const g of grounds) {
+    if (!g.alive) continue; const d = g.pos.distanceTo(w.pos); if (d > 15000) continue;
+    if (support && g !== w.gtgt && g.pos.distanceTo(player.pos) > 9000) continue;   // 자유 교전: 대장기가 접근 중인 목표만 지원 공격 (혼자 멀리 나가지 않음)
+    if (w.agm <= 0 && g.type === 'bldg') continue;   // 기관포로는 건물을 부수기 어려움
+    const s = ({ sam: 6, radar: 5, aaa: 4, fuel: 2, bldg: 1.5, tank: 1 }[g.type] || 1) * 2 - d / 2500 + (g === w.gtgt ? 2 : 0)
+      - (g === player.gndTarget && player.gndLockT > GND_LOCK ? 4 : 0) - (g.wingMsl && !g.wingMsl.dead ? 50 : 0);
+    if (s > bs) { bs = s; best = g; }
+  }
+  return best;
 }
 function hitFighter(e, dmg, cause, by) { // AI 전투기 피격
   if (!e.alive) return;
@@ -2637,15 +2659,18 @@ function aiThink(e) { // 상황 판단 (조종사 반응 속도마다 한 번)
   const closure = -_av2.copy(P.vel).sub(e.vel).dot(los);
   const det = [3000, 4500, 6000][skLevel(e)];   // 미사일 접근 경보·육안 감지 거리 (숙련도별)
   const hostile = m => (ally ? m.owner === 'enemy' : m.owner !== 'enemy') && !m.dead && m.target === e;
-  const inc = missiles.find(m => hostile(m) && m.kind !== 'arm' && m.kind !== 'erad' && m.pos.distanceTo(e.pos) < det);
+  const inc = missiles.find(m => hostile(m) && m.kind !== 'arm' && m.kind !== 'erad' && m.kind !== 'sam' && m.pos.distanceTo(e.pos) < det);
   // 레이더 미사일: 피트불(자체 레이더 작동) 뒤에는 경보 수신기로 누구나 감지, 그 전에는 숙련 조종사만 발사 연기를 보고 알아챔
-  const lvR = skLevel(e), incR = missiles.find(m => hostile(m) && (m.kind === 'arm' || m.kind === 'erad') && (m.active || m.kind === 'erad' || (lvR >= 1 && m.pos.distanceTo(e.pos) < 7000 && e.dir.angleTo(_av3.copy(m.pos).sub(e.pos).normalize()) < 1.2) || (lvR === 2 && m.dl && (m.aceSaw === undefined ? (m.aceSaw = Math.random() < .7) : m.aceSaw))));
+  const lvR = skLevel(e), incR = missiles.find(m => hostile(m) && (m.kind === 'arm' || m.kind === 'erad' || m.kind === 'sam') && (m.active || m.kind !== 'arm' || (lvR >= 1 && m.pos.distanceTo(e.pos) < 7000 && e.dir.angleTo(_av3.copy(m.pos).sub(e.pos).normalize()) < 1.2) || (lvR === 2 && m.dl && (m.aceSaw === undefined ? (m.aceSaw = Math.random() < .7) : m.aceSaw))));
   if (incR && (!inc || incR.pos.distanceTo(e.pos) < inc.pos.distanceTo(e.pos))) { if (e.state !== 'radarDef') { e.defSince = gameTime; e.rdPhase = null; e.chaffT = 0; if (ally) radio('2번기: 레이더 미사일 접근 — 회피한다!', 'mdef', 6); } if (incR.owner === 'ally') e.threatAlly = gameTime; e.state = 'radarDef'; e.mThreat = incR; return; }
   if (e.hp < 30) e.engaged = true;
   if (inc) { if (e.state !== 'missileDef') { e.defSince = gameTime; e.mdPhase = null; e.flareT = 0; e.ldSide = Math.random() < .5 ? 1 : -1; if (ally) radio('2번기: 미사일 접근 — 회피한다!', 'mdef', 6); } if (inc.owner === 'ally') e.threatAlly = gameTime; e.state = 'missileDef'; e.mThreat = inc; return; }
   if (e.state === 'bugout') return;
   if (e.hp <= 13 && Math.random() < .6) { e.state = 'bugout'; aiSay(e, '적기 피격 — 이탈 중'); if (ally) radio('2번기: 기체 손상 심각 — 기지로 귀환한다', 'rtb', 20); return; }
-  if (ally && !e.tgt) { e.state = 'wform'; return; }   // 윙맨: 맡은 적이 없으면 대장기 옆 편대 위치로
+  if (ally && !e.tgt) { // 윙맨: 맡은 적기가 없으면 지상 목표 공격 또는 편대 위치
+    if (e.state === 'gegress' && e.stateT > 0) return;
+    e.state = e.gtgt && e.gtgt.alive ? 'gattack' : 'wform'; return;
+  }
   const cold = e.state === 'formation' || e.state === 'ingress' || e.state === 'cap' || e.state === 'trail' || e.state === 'drag';
   if (!cold && e.rad > 0 && dist > 5000 && dist < 12000 && ata < .4 && e.missileCd <= 0) { // BVR 레이더 미사일 → 크랭크 (사격 후 측면으로 틀어 추적 유지)
     e.rad--; e.missileCd = 9;
@@ -2807,7 +2832,7 @@ function updateFighter(e, dt) {
         e.jinkT -= dt; if (e.jinkT <= 0) { e.jinkT = rand(.35, .7); e.jink.set(rand(-1, 1), rand(-.5, .5), rand(-1, 1)).multiplyScalar(.5 * sk.jink); }
         des.add(e.jink).normalize(); vT = 280;
       }
-      if ((m.active || m.kind === 'erad') && e.chaff > 0 && md < 7000) { e.chaffT -= dt; // 채프: 피트불 이후 일정 간격 (신참은 한꺼번에)
+      if ((m.active || m.kind !== 'arm') && e.chaff > 0 && md < 7000) { e.chaffT -= dt; // 채프: 피트불 이후 일정 간격 (신참은 한꺼번에)
         if (e.chaffT <= 0) { const n = lv === 0 ? 3 : 1; e.chaffT = lv === 0 ? 99 : lv === 1 ? rand(1, 1.4) : rand(.8, 1.1); e.chaff -= n; dropChaff(e, n, lv); } }
       break;
     }
@@ -2815,6 +2840,39 @@ function updateFighter(e, dt) {
     case 'overshoot': case 'reversal': case 'scissors': case 'splitS': case 'hiYoyo': case 'loYoyo': case 'leadTurn': case 'pitchBack': vT = bfmSteer(e, des, dist, dt); break;
     case 'extend': des.copy(e.dir); des.y = -.12; des.normalize(); vT = 340; break;
     case 'bugout': des.set(-e.pos.x, 0, (ally ? RW_Z : BASE_Z - 6000) - e.pos.z).normalize(); des.y = ally ? clamp((900 - e.pos.y) / 1500, -.25, .1) : .05; des.normalize(); vT = 340; break;
+    case 'gattack': { // 지상 공격 진입: 중고도로 접근 → 사거리·조준이 맞으면 공대지 미사일, 미사일이 없으면 완만한 강하로 기총 소사 → 이탈
+      const g = e.gtgt; if (!g || !g.alive) { e.gtgt = null; e.state = 'wform'; e.think = 0; e.selT = 0; des.copy(e.dir); break; }
+      _av1.copy(g.pos).sub(e.pos); const gd = _av1.length(); _av1.divideScalar(gd); des.copy(_av1);
+      const agl = e.pos.y - terrainHeight(e.pos.x, e.pos.z), egress = t => { e.state = 'gegress'; e.stateT = t; e.egSide = Math.random() < .5 ? 1 : -1; e.egFrom = g.pos; e.gtgt = null; };
+      if (e.agm > 0) {
+        // 레이더를 켠 방공 자산(SAM·레이더)은 전파를 추적해 사거리 밖에서 먼저 쏜다 (대레이더 원거리 발사)
+        const arm = (g.type === 'sam' || g.type === 'radar') && !(g.type === 'sam' && IADS.radarDead && g.lockT <= 0 && !(g.wLock > 0)), rmax = arm ? 10500 : 6500;
+        if (gd > 5500) { des.y = clamp((g.pos.y + 1800 - e.pos.y) / 1500, -.2, .25); des.normalize(); }
+        vT = 270;
+        const hOff = Math.abs(Math.atan2(e.dir.x * _av1.z - e.dir.z * _av1.x, e.dir.x * _av1.x + e.dir.z * _av1.z));   // 방위 오차 (목표가 기수 아래에 있어도 발사 가능)
+        if (gd < rmax && gd > 2200 && hOff < .1 && e.dir.angleTo(_av1) < .45 && e.missileCd <= 0 && losClear(e.pos, g.pos)) {
+          e.agm--; e.missileCd = rand(4, 6); g.wingMsl = launchMissile('ally', 'agm', e.pos.clone().addScaledVector(e.dir, 8).add(_av2.set(0, -2, 0)), e.dir, e.speed, g);
+          if (arm) { g.wingMsl.burnT = 10; g.wingMsl.life = 40; g.wingMsl.maxSpeed = 620; }   // 대레이더 미사일: 로켓 연소가 길어 사거리가 김
+          if (arm && g.type === 'sam' && Math.random() < .3) { const ms = g.wingMsl;   // 방공망의 대응: 발사를 눈치챈 진지가 레이더를 꺼서 미사일을 따돌림 (그동안 그 진지는 사격 불가)
+            later(rand(3, 6), () => { if (ms.dead || !g.alive) return; ms.target = null; ms.lost = true; g.cd = Math.max(g.cd, 14); g.lockT = 0; g.wLock = 0; radio('2번기: SAM이 레이더를 껐다 — 미사일 유도 상실', 'emcon', 6); }); }
+          radio('2번기: ' + (arm ? '매그넘! — ' : '라이플! — ') + GSPEC[g.type].name + (e.agm ? '' : ' (공대지 미사일 소진)'), 'rifle', 1.5); egress(rand(5, 7));
+        } else if (gd < 2000) egress(rand(5, 7));   // 너무 가까워짐 → 이탈 후 재진입
+      } else { // 기총 소사
+        vT = 250;
+        if (gd > 2500 && agl < 900) { des.y = Math.max(des.y, .1); des.normalize(); }
+        if (gd < 1600 && gd > 450 && e.dir.angleTo(_av1) < .06 && e.ammo > 0 && e.gunCd <= 0) {   // 조준선이 목표에 얹히면 사격 (고정 표적이라 탄착이 목표 주변에 모임)
+          e.gunCd = .07; e.ammo--; _av2.copy(_av1).add(_pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(.007)).normalize();
+          fireBullet(_tgt.copy(e.pos).addScaledVector(e.dir, 10), _av2, 950 + e.speed, null, 'ally', 3, 0xfff2a0, 2.2, false, Math.random() < .5); muzzleFx(_tgt, e.vel, dt, 1.3, Math.random() < .3);
+          radio('2번기: 기총 소사 중', 'strafe', 10);
+        }
+        if (gd < 600 || (gd < 1500 && agl < 190)) egress(rand(7, 9));
+      }
+      break;
+    }
+    case 'gegress': { // 이탈: 목표에서 옆으로 꺾어 상승하며 멀어짐
+      const f = e.egFrom || e.pos; _av1.set(e.pos.x - f.x, 0, e.pos.z - f.z).normalize().applyAxisAngle(UP, .9 * (e.egSide || 1));
+      des.copy(_av1); des.y = e.pos.y - terrainHeight(e.pos.x, e.pos.z) < 1600 ? .25 : .03; des.normalize(); vT = 330; break;
+    }
     case 'wform': { // 윙맨 편대 위치: 대장기 오른쪽 앞(시야에 들어오는 전투 산개). 대장기가 지상에 있으면 상공 선회 대기
       const L = player;
       if (L.onGround || !L.alive) { _av1.set(L.pos.x, 0, L.pos.z).sub(_av2.set(e.pos.x, 0, e.pos.z)); const r = _av1.length(); _av1.divideScalar(r || 1);
@@ -2833,8 +2891,9 @@ function updateFighter(e, dt) {
   for (const o of (ally ? allies : enemies)) if (o !== e && o.alive) { const dd = o.pos.distanceTo(e.pos); if (dd < 220) des.addScaledVector(_av1.copy(e.pos).sub(o.pos).normalize(), (220 - dd) / 220); }
   if (ally && player.alive) { const dd = player.pos.distanceTo(e.pos); if (dd < 90) des.addScaledVector(_av1.copy(e.pos).sub(player.pos).normalize(), (90 - dd) / 60); }   // 대장기와 충돌 방지
   const thH = Math.max(terrainHeight(e.pos.x, e.pos.z), terrainHeight(e.pos.x + e.vel.x * 3, e.pos.z + e.vel.z * 3), terrainHeight(e.pos.x + e.vel.x * 6, e.pos.z + e.vel.z * 6) - 150);
-  const clr = e.pos.y + Math.min(0, e.vel.y) * 3 - thH;
-  if (clr < 420) { des.y = Math.max(des.y, .25 + .7 * (1 - Math.max(clr, 0) / 420)); }
+  const strafing = e.state === 'gattack' && !(e.agm > 0), clrLim = strafing ? 170 : 420;
+  const clr = e.pos.y + Math.min(0, e.vel.y) * (strafing ? 1.5 : 3) - thH;
+  if (clr < clrLim) { des.y = Math.max(des.y, .25 + .7 * (1 - Math.max(clr, 0) / clrLim)); }
   if (e.pos.y > 10500) des.y = Math.min(des.y, -.1);
   des.normalize(); e.des.copy(des);
   e.trk = dist < 3000 && TRACK_STATES.has(e.state);   // 근거리 추적 모드 (멀리서는 부드럽게 비행)
@@ -2927,7 +2986,7 @@ function updateBullets(dt) {
     if (b.owner !== 'enemy') {
       for (const e of enemies) if (e.alive && !e.underFire && segSphere(b.prev, b.pos, e.pos, 70)) { e.underFire = 2; if (b.owner === 'ally') e.threatAlly = gameTime; }
       for (const e of enemies) if (e.alive && segSphere(b.prev, b.pos, e.pos, 11)) { dead = true; gunImpactFx(_wv.copy(e.pos).lerp(b.pos, .3), 'air', e.vel); hitFighter(e, b.dmg, 'gun', b.owner === 'ally' ? 'ally' : null); break; }
-      if (!dead && b.owner === 'player') for (const g of grounds) if (g.alive && segSphere(b.prev, b.pos, g.pos, g.r + 2)) { damageGround(g, b.dmg); dead = true; targetHitFx(g, segEntry(b.prev, b.pos, g.pos, g.r * .85, _hitP)); break; }
+      if (!dead) for (const g of grounds) if (g.alive && segSphere(b.prev, b.pos, g.pos, g.r + 2)) { damageGround(g, b.dmg, b.owner === 'ally' ? 'ally' : null); dead = true; targetHitFx(g, segEntry(b.prev, b.pos, g.pos, g.r * .85, _hitP)); break; }
     } else {
       for (const w of allies) if (w.alive && w.state !== 'wtakeoff' && segSphere(b.prev, b.pos, w.pos, 11)) { dead = true; gunImpactFx(_wv.copy(w.pos).lerp(b.pos, .3), 'air', w.vel); hitFighter(w, b.dmg, 'gun'); break; }
     }
@@ -2941,11 +3000,12 @@ function updateBullets(dt) {
     if (!dead && b.pos.y <= terrainHeight(b.pos.x, b.pos.z)) {
       dead = true;
       if (groundHeight(b.pos.x, b.pos.z) < WATER_Y) { b.pos.y = WATER_Y; gunImpactFx(b.pos, 'water'); }
-      else { b.pos.y = terrainHeight(b.pos.x, b.pos.z); if (!b.flak) gunImpactFx(b.pos, 'dirt'); if (b.owner === 'player') suppressNear(b.pos, 30, 2, player.pos); }
+      else { b.pos.y = terrainHeight(b.pos.x, b.pos.z); if (!b.flak) gunImpactFx(b.pos, 'dirt'); if (b.owner !== 'enemy') suppressNear(b.pos, 30, 2, player.pos); }
     }
     if (!dead && b.life <= 0) {
       dead = true;
-      if (b.flak) { flakPuff(b.pos); const d = b.pos.distanceTo(player.pos); if (d < 35 && player.alive && !(player.breakT > 0 && Math.random() < .5)) { damagePlayer(Math.round(4 * (1 - d / 35)) + 1); sfxHit(); } }
+      if (b.flak) { flakPuff(b.pos); for (const w of allies) if (w.alive && w.state !== 'wtakeoff') { const dw = b.pos.distanceTo(w.pos); if (dw < 35) hitFighter(w, Math.round(4 * (1 - dw / 35)) + 1, 'gun'); }
+        const d = b.pos.distanceTo(player.pos); if (d < 35 && player.alive && !(player.breakT > 0 && Math.random() < .5)) { damagePlayer(Math.round(4 * (1 - d / 35)) + 1); sfxHit(); } }
     }
     if (dead) { bullets[i] = bullets[bullets.length - 1]; bullets.pop(); continue; }
   }
@@ -3032,7 +3092,7 @@ function dropChaff(e, n, lv) { // 채프: 은박 조각 구름 — 레이더 미
     life: rand(1.6, 3), s0: rand(.5, 1.1), s1: rand(.4, .9), c0: [.85, .9, 1], c1: [.6, .65, .75], frame: 3, a: .9, drag: 1.6, grav: 1.5, rs: rand(-8, 8) });
   for (let i = 0; i < 2 * n; i++) emit(FXS, { x: X, y: Y, z: Z, vx: e.vel.x * .2 + rand(-4, 4), vy: rand(-2, 2), vz: e.vel.z * .2 + rand(-4, 4), life: rand(2.5, 3.5), s0: 5, s1: rand(16, 24), c0: [.82, .84, .88], a: .22, frame: 2, drag: 1.2 });
   for (const m of missiles) {
-    if (m.dead || (m.kind !== 'arm' && m.kind !== 'erad') || m.target !== e || !(m.active || m.kind === 'erad') || m.pos.distanceTo(e.pos) > 7000) continue;
+    if (m.dead || (m.kind !== 'arm' && m.kind !== 'erad' && m.kind !== 'sam') || m.target !== e || !(m.active || m.kind !== 'arm') || m.pos.distanceTo(e.pos) > 7000) continue;
     _av3.copy(e.pos).sub(m.pos).normalize(); const beam = Math.abs(e.vel.dot(_av3)) / Math.max(e.speed, 1) < .35;
     if (Math.random() < n * [.05, .05, .06][lv] * (beam ? 1 : .3)) { m.target = null; m.lost = true; m.decoyed = true; if (m.owner === 'player') showMsg('아군 레이더 미사일이 채프에 속음', 1.8, '#ffcc40'); }
   }
@@ -3083,28 +3143,29 @@ function updateMissile(m, dt) {
       showMsg(m.spent ? '미사일 에너지 소진 — 빗나감' : m.missWhy ? '레이더 미사일 빗나감 — ' + m.missWhy : '미사일 빗나감 — 적기 회피', 1.6, '#ffcc40');
     if (!dmgPos && m.pos.y - terrainHeight(m.pos.x, m.pos.z) > 15) warheadFx(m.pos, m.dir, _wv2.copy(m.dir).multiplyScalar(m.speed), m.kind === 'sam' ? 1.2 : m.kind === 'agm' ? 1.1 : .9);   // 공중 근접폭발
     else { explosion(m.pos, m.kind === 'agm' ? 1.3 : .7); if (m.kind === 'agm' || m.kind === 'sam') impactEjecta(m.pos, m.kind === 'agm' ? 1 : .6); }   // 지면·지상 목표 명중
-    if (dmgPos && m.owner === 'player') areaDamage(m.pos, m.kind === 'agm' ? 30 : 15, sp.dmg);
+    if (dmgPos && m.owner !== 'enemy') areaDamage(m.pos, m.kind === 'agm' ? 30 : 15, sp.dmg, m.owner === 'ally' ? 'ally' : null);
     scene.remove(m.mesh); m.dead = true;
   }
 }
-function areaDamage(pos, radius, dmg) {
+function areaDamage(pos, radius, dmg, by) {
   suppressNear(pos, radius * 3 + 60, 4.5);
   for (const g of grounds) {
     if (!g.alive) continue;
     const d = Math.hypot(g.pos.x - pos.x, g.pos.z - pos.z) - g.r * .6;
-    if (d < radius) damageGround(g, dmg * clamp(1 - Math.max(0, d) / radius, .4, 1));
+    if (d < radius) damageGround(g, dmg * clamp(1 - Math.max(0, d) / radius, .4, 1), by);
   }
 }
-function damageGround(g, dmg) {
+function damageGround(g, dmg, by) {
   if (!g.alive) return;
   g.hp -= dmg; groundAttacked(g);
   if (g.type === 'tank') tankScatter(g, player.pos);
   if (g.hp <= 0) {
-    if (g.msls) for (const m of g.msls) if (!m.dead && m.target === player) { m.target = null; m.lost = true; showMsg('SAM 사이트 파괴 — 미사일 유도 상실', 2, '#5dff8a'); }
+    if (g.msls) for (const m of g.msls) if (!m.dead && m.target && !m.target.isFlare) { if (m.target === player) showMsg('SAM 사이트 파괴 — 미사일 유도 상실', 2, '#5dff8a'); m.target = null; m.lost = true; }
     g.alive = false; explosion(g.pos, g.type === 'fuel' ? 2.4 : g.type === 'bldg' ? 1.8 : 1.2);
     wreckGround(g); g.smokeT = 0; g.burnT = g.burnMax = g.type === 'fuel' ? 70 : g.type === 'bldg' ? 55 : 40; g.fireT = 0; groundSecondary(g);
-    const sp = GSPEC[g.type]; score += sp.score;
-    showMsg(sp.name + ' 파괴 +' + sp.score, 1.8, '#5dff8a');
+    const sp = GSPEC[g.type];
+    if (by === 'ally') { const pts = Math.round(sp.score / 2); score += pts; showMsg('2번기: 목표 파괴 — ' + sp.name + ' (+' + pts + ')', 2.2, '#bfe8ff'); }
+    else { score += sp.score; showMsg(sp.name + ' 파괴 +' + sp.score, 1.8, '#5dff8a'); }
     if (player.gndTarget === g) { player.gndTarget = null; player.gndLockT = 0; }
   }
 }
@@ -3235,7 +3296,7 @@ function updatePlayer(dt) {
     if (player.tookOff && player.speed < 8) {
       player.landedT += dt;
       if (player.landedT > 1.5) { player.landedT = -999; player.ammo = Object.assign({}, MAXAMMO); player.hp = 100; player.fuel = FUEL_MAX; CRACKS.length = 0; player.bingo = player.flameout = false; showMsg('재무장·급유·수리 완료. 다시 이륙하세요', 3, '#5dff8a');
-        for (const w of allies) if (w.alive) { w.ir = 4; w.ammo = 600; w.flares = 8; w.chaff = 8; w.hp = 60; } }
+        for (const w of allies) if (w.alive) { w.ir = 4; w.agm = 4; w.ammo = 600; w.flares = 8; w.chaff = 8; w.hp = 60; } }
     }
   } else {
     player.airborneT += dt;
@@ -3406,6 +3467,19 @@ function flareBreak() {
 
 // ---------------- 지상 방공 ----------------
 const _gp = new V3();
+function samLaunch(g, target) { // SAM 발사: 미사일 + 부스터 후폭풍
+  g.mesh.updateMatrixWorld();
+  const p = g.parts.launch.getWorldPosition(_tgt).clone();
+  const dir = g.parts.barrel.getWorldDirection(_pv).negate().clone();
+  g.active = launchMissile('enemy', 'sam', p, dir, 60, target); g.active.site = g; g.msls.push(g.active);
+  // 부스터 후폭풍: 지면을 따라 퍼지는 먼지·연기 + 섬광
+  const gy0 = g.mesh.position.y + 1.5, nb = QUALITY >= 1 ? 20 : 10;
+  for (let i = 0; i < nb; i++) { const a = rand(0, 6.28), v = rand(10, 30);
+    emit(FXS, { x: g.pos.x + Math.cos(a) * 2, y: gy0, z: g.pos.z + Math.sin(a) * 2, vx: Math.cos(a) * v, vy: rand(1, 5), vz: Math.sin(a) * v, life: rand(3.5, 5.5), s0: 6, s1: rand(22, 34), c0: [.93, .91, .87], c1: [.74, .72, .68], a: .65, frame: 2, drag: 1.4, buoy: .8, rs: rand(-.5, .5) }); }
+  emit(FXF, { x: p.x, y: p.y, z: p.z, life: .3, s0: 12, s1: 30, c0: [1, .9, .6], c1: [1, .5, .15], frame: 3 });
+  emit(FXF, { x: g.pos.x, y: gy0, z: g.pos.z, life: .6, s0: 16, s1: 26, c0: [1, .6, .25], c1: [.6, .2, .05], frame: 0, a: .6 });
+  return g.active;
+}
 function updateGround(g, dt) {
   if (!g.alive) {
     if (g.collapse) collapseStep(g, dt);
@@ -3415,10 +3489,13 @@ function updateGround(g, dt) {
   { const mx = GSPEC[g.type].hp; if (g.hp < mx * .8) damageSmoke(g, 1 - g.hp / mx, dt); }   // 손상 단계별 연기·불꽃
   if (g.parts.dish) g.parts.dish.rotation.y += dt * 1.5;
   if (g.type !== 'aaa' && g.type !== 'sam' && g.type !== 'tank') return;
-  _gp.copy(player.pos).sub(g.pos); const d = _gp.length();
-  const airborne = player.alive && !player.onGround && state === 'play';
+  let T = player, airborne = player.alive && !player.onGround && state === 'play';
+  if (g.type === 'aaa') { const wm = allies.find(a => a.alive && a.state !== 'wtakeoff');
+    if (wm) { const dw = wm.pos.distanceTo(g.pos), dp = player.pos.distanceTo(g.pos); if (dw < 3600 && (!airborne || dp > 3600 || dw < dp * .8)) { T = wm; airborne = state === 'play'; } } }
+  _gp.copy(T.pos).sub(g.pos); const d = _gp.length();
   const range = g.type === 'tank' ? 5000 : 12000;
-  if (d < range) { // 포탑 선회 (속도 제한)
+  let da = d; if (g.type === 'sam' && g.wAim && g.wAim.alive) { _gp.copy(g.wAim.pos).sub(g.pos); da = _gp.length(); }   // 윙맨을 추적 중인 발사대는 윙맨 쪽으로 선회
+  if (da < range) { // 포탑 선회 (속도 제한)
     const want = Math.atan2(-_gp.x, -_gp.z) - g.mesh.rotation.y, tur = g.parts.tur;
     let diff = want - tur.rotation.y; diff = Math.atan2(Math.sin(diff), Math.cos(diff));
     const rate = (g.type === 'aaa' ? 1.6 : g.type === 'sam' ? .8 : .45) * dt;
@@ -3429,7 +3506,7 @@ function updateGround(g, dt) {
   }
   if (g.type === 'tank') { g.losT = (g.losT || 0) - dt; if (g.losT <= 0) { g.losT = .3; g.los = d < 1500 && losClear(_wd.copy(g.pos).setY(g.pos.y + 1), player.pos); } tankAI(g, dt, d, airborne); return; }
   g.cd -= dt;
-  g.losT = (g.losT || 0) - dt; if (g.losT <= 0) { g.losT = .25; g.los = d < 12000 && losClear(_wd.copy(g.pos).setY(g.pos.y + 3), player.pos); }   // 지형 차폐
+  g.losT = (g.losT || 0) - dt; if (g.losT <= 0) { g.losT = .25; g.los = d < 12000 && losClear(_wd.copy(g.pos).setY(g.pos.y + 3), T.pos); }   // 지형 차폐
   if (g.type === 'aaa') {
     g.supT = Math.max(0, (g.supT || 0) - dt);   // 제압: 가까운 탄착·폭발에 사수가 엄폐
     const engage = airborne && d < 3600 && g.los && g.supT <= 0;
@@ -3441,8 +3518,8 @@ function updateGround(g, dt) {
         if (g.fireT <= 0) {
           g.fireT = .11; g.burst--;
           g.mesh.updateMatrixWorld(); const muzzle = g.parts.muzzle.getWorldPosition(_tgt);
-          let t = d / 850; _aim.copy(player.pos).addScaledVector(player.vel, t);
-          t = _aim.distanceTo(muzzle) / 850; _aim.copy(player.pos).addScaledVector(player.vel, t);
+          let t = d / 850; _aim.copy(T.pos).addScaledVector(T.vel, t);
+          t = _aim.distanceTo(muzzle) / 850; _aim.copy(T.pos).addScaledVector(T.vel, t);
           _aim.sub(muzzle).normalize().add(_pv.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(disp)).normalize();
           fireBullet(muzzle, _aim, 850, null, 'enemy', 4, 0xff7a30, t + rand(-.15, .2), true);
           muzzleFx(muzzle, _wv2.set(0, 0, 0), dt, 1.6, false);
@@ -3461,18 +3538,22 @@ function updateGround(g, dt) {
     const inAir = missiles.reduce((n, m) => n + (m.kind === 'sam' && !m.dead && m.target === player ? 1 : 0), 0);   // 방공망 사격 통제: 동시에 날아가는 SAM 수 제한
     if (g.lockT > need && g.cd <= 0 && g.msls.length < 2 && d > 1500 && inAir < (IADS.radarDead ? 2 : 3)) {
       g.salvo = (g.salvo || 0) + 1; g.cd = g.salvo % 2 ? 1.6 : rand(13, 17);   // 2발 연속 발사 후 재장전
-      g.mesh.updateMatrixWorld();
-      const p = g.parts.launch.getWorldPosition(_tgt).clone();
-      const dir = g.parts.barrel.getWorldDirection(_pv).negate().clone();
-      g.active = launchMissile('enemy', 'sam', p, dir, 60, player); g.active.site = g; g.msls.push(g.active);
-      // 부스터 후폭풍: 지면을 따라 퍼지는 먼지·연기 + 섬광
-      const gy0 = g.mesh.position.y + 1.5, nb = QUALITY >= 1 ? 20 : 10;
-      for (let i = 0; i < nb; i++) { const a = rand(0, 6.28), v = rand(10, 30);
-        emit(FXS, { x: g.pos.x + Math.cos(a) * 2, y: gy0, z: g.pos.z + Math.sin(a) * 2, vx: Math.cos(a) * v, vy: rand(1, 5), vz: Math.sin(a) * v, life: rand(3.5, 5.5), s0: 6, s1: rand(22, 34), c0: [.93, .91, .87], c1: [.74, .72, .68], a: .65, frame: 2, drag: 1.4, buoy: .8, rs: rand(-.5, .5) }); }
-      emit(FXF, { x: p.x, y: p.y, z: p.z, life: .3, s0: 12, s1: 30, c0: [1, .9, .6], c1: [1, .5, .15], frame: 3 });
-      emit(FXF, { x: g.pos.x, y: gy0, z: g.pos.z, life: .6, s0: 16, s1: 26, c0: [1, .6, .25], c1: [.6, .2, .05], frame: 0, a: .6 });
+      samLaunch(g, player);
       showMsg(g.salvo % 2 ? '지대공 미사일 발사 경보!' : '지대공 미사일 2발째 발사!', 1.8, '#ff6a50');
     }
+    // 윙맨 요격: 플레이어를 추적하고 있지 않을 때, 사거리 안의 윙맨에게 1발씩 발사
+    const wm = allies.find(a => a.alive && a.state !== 'wtakeoff');
+    if (wm && IADS.alert >= 2) {
+      const dw = wm.pos.distanceTo(g.pos), wMsl = g.msls.some(m => m.target === wm);
+      g.wLosT = (g.wLosT || 0) - dt; if (g.wLosT <= 0) { g.wLosT = .3; g.wLos = dw < rng && dw > 1500 && wm.pos.y - terrainHeight(wm.pos.x, wm.pos.z) > 150 && losClear(_wd.copy(g.pos).setY(g.pos.y + 3), wm.pos); }
+      g.wLost = g.wLos ? 0 : (g.wLost || 0) + dt;   // 윙맨이 능선 뒤·저고도로 숨으면 날아가던 미사일도 유도 상실
+      if (wMsl && g.wLost > 1.2) for (const m of g.msls) if (m.target === wm) { m.target = null; m.lost = true; }
+      if (g.lockT < .3 && g.msls.length < 1) {
+        g.wLock = g.wLos ? (g.wLock || 0) + dt : Math.max(0, (g.wLock || 0) - dt);
+        if (g.wLock > need + 1.5 && g.cd <= 0) { g.wLock = 0; g.cd = rand(14, 18); samLaunch(g, wm); }
+      } else g.wLock = 0;
+      g.wAim = (g.wLock > 0 || wMsl) && g.lockT < .3 ? wm : null;
+    } else { g.wLock = 0; g.wAim = null; }
   }
 }
 
@@ -3492,7 +3573,7 @@ function updateProgress(dt) {
     waveTimer += dt;
     if (waveTimer > 1 && waveTimer - dt <= 1) {
       showMsg('웨이브 ' + wave + ' 클리어! 보급: 미사일·플레어 보충', 3, '#5dff8a');
-      for (const w of allies) if (w.alive) { w.ir = Math.min(4, w.ir + 2); w.flares = 8; w.chaff = 8; w.ammo = Math.min(600, w.ammo + 200); }
+      for (const w of allies) if (w.alive) { w.ir = Math.min(4, w.ir + 2); w.agm = Math.min(4, w.agm + 2); w.flares = 8; w.chaff = 8; w.ammo = Math.min(600, w.ammo + 200); }
       const a = player.ammo; a.aam = Math.min(MAXAMMO.aam, a.aam + 3); a.arm = Math.min(MAXAMMO.arm, (a.arm || 0) + 2); a.agm = Math.min(MAXAMMO.agm, a.agm + 1);
       a.flare = Math.min(MAXAMMO.flare, a.flare + 12); a.gun = Math.min(MAXAMMO.gun, a.gun + 300); player.hp = Math.min(100, player.hp + 20);
     }
@@ -3876,7 +3957,7 @@ function drawHUD(dt) {
   const kmh = player.speed * 3.6, alt = player.pos.y - (player.onGround ? EYE : 0);
   const tx = cx - S * .42, ax = cx + S * .42, by = isTouch ? cy - S * .08 : cy;
   g.strokeStyle = HUDC; g.strokeRect(tx - 58, by - 14, 58, 28); g.strokeRect(ax, by - 14, 64, 28);
-  txt(Math.round(kmh).toString(), tx - 6, by, 16, HUDC, 'right'); txt('km/h', tx - 29, by - 24, 10, HUDC, 'center');
+  txt(Math.round(kmh).toString(), tx - 6, by, 16, HUDC, 'right'); if (!isTouch) txt('km/h', tx - 29, by - 24, 10, HUDC, 'center');   // 터치 화면에서는 M/G/α 줄과 겹쳐 생략
   txt(Math.round(alt).toString(), ax + 58, by, 16, HUDC, 'right'); txt('ALT m', ax + 32, by - 24, 10, HUDC, 'center');
   g.beginPath();
   for (let i = -5; i <= 5; i++) {
@@ -3955,8 +4036,10 @@ function drawHUD(dt) {
   const hpw = 70; g.strokeStyle = HUDC; g.strokeRect(lx, ly + 45, hpw, 7);
   g.fillStyle = player.hp > 50 ? HUDC : player.hp > 25 ? '#ffcc40' : WARN; g.fillRect(lx + 1, ly + 46, (hpw - 2) * player.hp / 100, 5);
   txt('기체 ' + Math.round(player.hp) + '%', lx + hpw + 6, ly + 49, 11, player.hp > 25 ? HUDC : WARN);
-  { const w = allies.find(a => a.alive), st = !w ? '없음 (교대기 대기)' : w.state === 'wtakeoff' ? '이륙 중' : w.state === 'bugout' ? '귀환 중' : w.state === 'missileDef' || w.state === 'radarDef' ? '미사일 회피' : w.tgt ? '교전 중' : '편대';
-    txt('윙맨 ' + st + (w ? ' · ' + (WING.order === 'free' ? '자유교전' : '편대유지') + ' · AAM ' + w.ir : ''), lx, ly + (isTouch ? 82 : 66), 11, '#9fdcff'); }
+  { const w = allies.find(a => a.alive), st = !w ? '없음 (교대기 대기)' : w.state === 'wtakeoff' ? '이륙 중' : w.state === 'bugout' ? '귀환 중' : w.state === 'missileDef' || w.state === 'radarDef' ? '미사일 회피' : w.tgt ? '교전 중' : w.state === 'gattack' || w.state === 'gegress' ? '지상 공격' : '편대';
+    const l1 = '윙맨 ' + st + (w ? ' · ' + { free: '자유교전', ground: '지상공격', form: '편대유지' }[WING.order] : ''), l2 = w ? 'AAM ' + w.ir + ' · AGM ' + w.agm : '';
+    if (isTouch) { txt(l1, lx, ly + 66, 11, '#9fdcff'); if (l2) txt(l2, lx, ly + 82, 11, '#9fdcff'); }   // 좁은 화면: 두 줄로 나눠 중앙 메시지와 겹치지 않게
+    else txt(l1 + (l2 ? ' · ' + l2 : ''), lx, ly + 66, 11, '#9fdcff'); }
 
 
   // 메시지
