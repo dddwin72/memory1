@@ -114,6 +114,7 @@
       <b>마우스 버튼</b><span>왼쪽 기관포 · 오른쪽 공대공 · 가운데 공대지 · 휠 추력</span>
       <b>P / Esc</b><span>일시정지 (Esc는 마우스 잠금 해제)</span>
       <b>M</b><span>소리 켜기 / 끄기</span>
+      <b>N</b><span>윙맨 무전 음성 켜기 / 끄기</span>
     </div>
     <div class="touchOnly" style="color:var(--ink);font-size:14px;line-height:1.55">
       <p style="color:var(--hud);margin:8px 0 4px"><b>스마트폰 조작</b> — 휴대폰을 가로로 눕혀 두 손으로 잡으세요. 세로로 들고 있어도 게임 화면은 가로로 돌아갑니다.</p>
@@ -121,7 +122,7 @@
       오른손 <b>기관포</b>(누르고 있기) · <b>공대공·레이더 미사일·공대지</b>(목표 록온 후) · <b>폭탄</b> · <b>플레어</b> · <b>회피</b><br>
       화면 위 <b>2번기 · 3번기</b>: 그 윙맨의 명령 전환(자유 → 엄호 → 지상 → 편대) · <b>전체</b>: 두 윙맨 함께 · <b>표적 지정</b>: 기수 정면의 표적을 그 윙맨이 공격(다시 누르면 해제)</p>
     </div>
-    <p>이륙: 추력 최대 → 속도 280km/h에서 기수 상승. 착륙 후 활주로에 정지하면 재무장·수리됩니다.</p>
+    <p>이륙: 추력 최대 → 속도 280km/h에서 기수 상승. 착륙 후 활주로에 정지하면 재무장·수리됩니다. 윙맨 무전은 음성으로도 들립니다(기기에 한국어 음성이 있을 때).</p>
     <button class="btn" id="startBtn">출격</button>
   </div>
 </div>
@@ -130,6 +131,7 @@
   <div class="card" style="max-width:360px;text-align:center">
     <h2>일시정지</h2>
     <button class="btn" id="resumeBtn">계속</button>
+    <button class="btn sec" id="voxBtn">무전 음성: 켜짐</button>
     <button class="btn sec" id="restartBtn">처음부터</button>
   </div>
 </div>
@@ -1646,6 +1648,7 @@ function initAudio() {
   SND.abFlut = gain(0); const flF = filt('lowpass', 16, .5); loop(noiseBuf).connect(flF); flF.connect(SND.abFlut); SND.abFlut.connect(SND.abG.gain);
   // 바람 / 버핏(고G·실속 시 기체 떨림)
   SND.windG = gain(0, master); SND.windF = filt('bandpass', 800, .5, SND.windG); loop(noiseBuf).connect(SND.windF);
+  SND.radG = gain(0, ckBus); loop(noiseBuf).connect(filt('bandpass', 1800, .8, SND.radG));   // 무전 수신 중 잡음 바닥
   SND.bufG = gain(0, master); SND.bufF = filt('lowpass', 85, 1.2, SND.bufG); loop(brownBuf).connect(SND.bufF);
   const bufAM = osc('sine', 9), bufAMG = gain(0); bufAM.connect(bufAMG); bufAMG.connect(SND.bufG.gain); SND.bufAMG = bufAMG;
   // 지상 활주: 타이어 럼블 + 활주로 이음매 덜컹임
@@ -1763,7 +1766,82 @@ function updateAudio(dt) {
   SND.breathT -= dt;
   if (air && gl > 5.5 && SND.breathT <= 0) { SND.breathT = 1.35; snd({ dur: .4, f: 1100, q: 1.4, type: 'bandpass', g: .06, bus: 'ck', att: .15 }); snd({ dur: .5, f: 600, q: 1, type: 'bandpass', g: .08, bus: 'ck', delay: .55, att: .04 }); }
 }
-function setMuted(m) { muted = m; try { localStorage.setItem('skystrike-mute', m ? '1' : '0'); } catch (e) { } if (master) master.gain.setTargetAtTime(m ? 0 : .85, AC.currentTime, .05); const b = document.getElementById('muteBtn'); if (b) b.textContent = m ? '소리 꺼짐' : '소리'; }
+// ---------------- 무전 음성: 윙맨 무전을 브라우저 음성 합성(TTS)으로 읽어 줌 + 무전기 효과(송수신 '칙' 소리, 잡음 바닥, 다른 소리 줄임) ----------------
+// 긴급 무전(브레이크·미사일 경고)은 하던 말을 끊고 먼저, 일상 무전은 밀리면 버림. 음성을 낼 수 없는 기기에서는 '칙' 소리만 남
+const VOX = { on: true, sup: typeof speechSynthesis !== 'undefined' && typeof SpeechSynthesisUtterance === 'function', q: [], cur: null, hold: 0, voice: { 2: null, 3: null }, same: true, listed: 0,
+  fails: 0, everOk: false, dead: false, warned: false, blipT: 0, fx: false, unlocked: false };
+try { VOX.on = localStorage.getItem('skystrike-vox') !== '0'; } catch (e) { }
+function voxVoices() { // 한국어 목소리 고르기: 둘 이상이면 2번기·3번기에 다른 목소리, 하나뿐이면 음높이로 구분
+  if (!VOX.sup) return; let all = []; try { all = speechSynthesis.getVoices() || []; } catch (e) { }
+  const ko = all.filter(v => /^ko/i.test(v.lang || '')).sort((a, b) => (b.localService ? 1 : 0) - (a.localService ? 1 : 0));   // 기기 내장 음성 먼저 (지연이 짧음)
+  VOX.listed = all.length; VOX.voice[2] = ko[0] || null; VOX.voice[3] = ko[1] || ko[0] || null; VOX.same = !ko[1];
+}
+if (VOX.sup) { voxVoices(); try { speechSynthesis.addEventListener('voiceschanged', voxVoices); } catch (e) { try { speechSynthesis.onvoiceschanged = voxVoices; } catch (e2) { } } }
+function voxAvail() { return VOX.sup && !VOX.dead && !(VOX.listed > 0 && !VOX.voice[2]); }   // 목소리 목록이 비어 있는 기기(일부 모바일)는 언어만 지정해 시도
+function voxText(t) { // 화면용 문구 → 읽기용: 점수 표시 제거, 약어·기호를 소리 나는 대로
+  return t.replace(/\(\+\d+\)/g, '').replace(/FOX 2/g, '폭스 투').replace(/FOX 3/g, '폭스 쓰리').replace(/CHECK SIX/g, '체크 식스').replace(/SAM/g, '샘')
+    .replace(/(\d)\s*km/g, '$1 킬로미터').replace(/(\d)\s*%/g, '$1 퍼센트').replace(/\s*—\s*/g, ', ').replace(/[()]/g, ', ').replace(/·/g, ', ')
+    .replace(/([!?.])\s*,/g, '$1').replace(/(\s*,)+/g, ',').replace(/[,\s]+$/, '').trim();
+}
+function radioFx(on, quiet) { // 무전기 효과: 송신 시작·끝의 '칙' + 말하는 동안 잡음 바닥, 엔진 등 다른 소리는 살짝 줄여 말이 들리게
+  if (!AC) return;
+  if (SND && SND.radG) SND.radG.gain.setTargetAtTime(on && !muted ? .05 : 0, AC.currentTime, .03);
+  if (muted) return;
+  if (!quiet) snd(on ? { dur: .06, f: 2600, q: 1.5, type: 'bandpass', g: .2, bus: 'ck' } : { dur: .13, f: 1900, q: .9, type: 'bandpass', g: .22, bus: 'ck' });
+  master.gain.setTargetAtTime(on ? .55 : .85, AC.currentTime, .08);
+}
+function voxStop() { // 말하던 무전과 대기 중인 무전을 모두 버림 (음소거·일시정지·재시작)
+  VOX.q.length = 0; VOX.cur = null; if (VOX.sup) { try { speechSynthesis.cancel(); } catch (e) { } }
+  if (VOX.fx) { VOX.fx = false; radioFx(false, true); } VOX.hold = performance.now() + 80;
+}
+function voxUnlock() { // 일부 브라우저(iOS)는 사용자 조작 안에서 첫 발화를 해야 이후 자동 발화가 허용됨 — 출격 버튼에서 무음 발화
+  if (!VOX.sup || VOX.unlocked || !VOX.on) return; VOX.unlocked = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; u.lang = 'ko-KR'; speechSynthesis.speak(u); } catch (e) { }
+}
+function setVox(on) { VOX.on = on; try { localStorage.setItem('skystrike-vox', on ? '1' : '0'); } catch (e) { } if (on) voxUnlock(); else voxStop(); voxBtnLabel(); }
+function voxBtnLabel() { const b = document.getElementById('voxBtn'); if (b) b.textContent = '무전 음성: ' + (VOX.on ? '켜짐' : '꺼짐'); }
+function voxSay(num, text, pri) { // pri 2: 긴급(하던 말을 끊음) · 1: 보통 · 0: 일상(밀리면 버림)
+  if (!VOX.on || muted) return;
+  const now = performance.now();
+  if (!voxAvail()) { // 음성을 낼 수 없는 기기: 무전기 '칙' 소리만
+    if (AC && now > VOX.blipT) { VOX.blipT = now + 700; snd({ dur: .06, f: 2600, q: 1.5, type: 'bandpass', g: .2, bus: 'ck' }); snd({ dur: .13, f: 1900, q: .9, type: 'bandpass', g: .22, bus: 'ck', delay: .22 }); }
+    if (!VOX.warned) { VOX.warned = true; showMsg(VOX.sup && !VOX.dead ? '무전 음성: 이 기기에 한국어 음성이 없어 무전 잡음만 납니다' : '무전 음성: 이 브라우저에서는 음성 합성을 쓸 수 없어 무전 잡음만 납니다', 3.5, '#93a4b0'); }
+    return; }
+  const it = { num, text, pri, exp: now + (pri === 1 ? 5000 : 3500) };
+  if (pri === 2) { VOX.q = VOX.q.filter(i => i.pri === 2);   // 긴급: 밀린 일반 무전은 버리고, 일반 무전을 말하는 중이면 끊음
+    if (VOX.cur && VOX.cur.pri < 2) { VOX.cur = null; try { speechSynthesis.cancel(); } catch (e) { } if (VOX.fx) { VOX.fx = false; radioFx(false); } VOX.hold = now + 80; } }
+  else if (VOX.cur || VOX.q.length) {
+    if (pri === 0 && VOX.q.length) return;
+    if (VOX.q.length >= 2) { const i = VOX.q.findIndex(x => x.pri < 2 && x.pri <= pri); if (i < 0) return; VOX.q.splice(i, 1); } }
+  VOX.q.push(it); voxPump();
+}
+function voxPump() { // 대기열에서 다음 무전을 말함 (매 프레임 + 발화가 끝날 때 호출)
+  if (!VOX.sup) return; const now = performance.now(), c = VOX.cur;
+  if (c) { if ((!c.started && now - c.t0 > (VOX.everOk ? 2500 : 4500)) || now - c.t0 > 10000) { // 시작하지 못했거나 끝났다는 신호가 오지 않음 → 포기하고 다음으로
+      if (!c.started && ++VOX.fails >= 3 && !VOX.everOk) VOX.dead = true;
+      VOX.cur = null; try { speechSynthesis.cancel(); } catch (e) { } if (VOX.fx) { VOX.fx = false; radioFx(false); } VOX.hold = now + 80; }
+    return; }
+  if (now < VOX.hold || !VOX.on || muted) return;
+  let it; while ((it = VOX.q.shift()) && it.exp < now) it = null;   // 너무 늦은 무전은 건너뜀
+  if (!it) return;
+  let u; try { u = new SpeechSynthesisUtterance(voxText(it.text)); } catch (e) { VOX.dead = true; return; }
+  const v = VOX.voice[it.num]; u.lang = 'ko-KR'; if (v) u.voice = v;
+  u.rate = it.pri === 2 ? 1.4 : 1.25; u.pitch = VOX.same ? (it.num === 3 ? .75 : 1.15) : 1; u.volume = 1;
+  u.onstart = () => { if (VOX.cur !== it) return; it.started = true; VOX.everOk = true; VOX.fails = 0; VOX.fx = true; radioFx(true); };
+  u.onend = u.onerror = ev => { if (VOX.cur !== it) return; VOX.cur = null;
+    if (ev && ev.type === 'error' && ev.error !== 'interrupted' && ev.error !== 'canceled') { if (++VOX.fails >= 3 && !VOX.everOk) VOX.dead = true; }
+    else if (it.started || performance.now() - it.t0 > 300) { VOX.everOk = true; VOX.fails = 0; }
+    if (VOX.fx) { VOX.fx = false; radioFx(false); } voxPump(); };
+  VOX.cur = it; it.t0 = now; it.u = u;   // 발화 객체 참조를 잡아 둠 (수거되면 끝 이벤트를 놓치는 브라우저가 있음)
+  try { speechSynthesis.resume(); speechSynthesis.speak(u); } catch (e) { VOX.cur = null; VOX.dead = true; }
+}
+function voxFromMsg(text, color) { // 화면에 뜨는 메시지 중 윙맨의 말만 골라 음성으로
+  let m = /^([23])번기: (.+)$/.exec(text);
+  if (m) { voxSay(+m[1], m[2], color === '#ff6a50' || /브레이크|CHECK SIX|미사일!|맡는다!/.test(m[2]) ? 2 : /FOX|매그넘|라이플|스플래시|목표 파괴|피격|회피한다|귀환|차단한다|제압한다|이상 없음/.test(m[2]) ? 1 : 0); return; }
+  m = /에게: .* — "([23·]+)번기, (.+)"$/.exec(text);   // 명령·표적 지정에 대한 복창: 받은 윙맨이 각자 대답
+  if (m) for (const n of m[1].split('·')) voxSay(+n, n + '번기, ' + m[2], 1);
+}
+function setMuted(m) { muted = m; if (m) voxStop(); try { localStorage.setItem('skystrike-mute', m ? '1' : '0'); } catch (e) { } if (master) master.gain.setTargetAtTime(m ? 0 : .85, AC.currentTime, .05); const b = document.getElementById('muteBtn'); if (b) b.textContent = m ? '소리 꺼짐' : '소리'; }
 
 
 // ---------------- 공용 ----------------
@@ -3721,6 +3799,7 @@ function updateProgress(dt) {
 
 // ---------------- 메시지 ----------------
 function showMsg(text, dur, color) {
+  if (text.indexOf('번기') >= 0) voxFromMsg(text, color);   // 윙맨 무전은 음성으로도
   msgs = msgs.filter(m => m.text !== text);
   msgs.push({ text, t: dur || 2, max: dur || 2, color: color || null });
   if (msgs.length > 4) msgs.shift();
@@ -3738,6 +3817,7 @@ addEventListener('keydown', e => {
   if (state === 'menu' && (e.code === 'Enter' || e.code === 'Space')) { startGame(); return; }
   if (e.code === 'KeyP' || e.code === 'Escape') { togglePause(); return; }
   if (e.code === 'KeyM') { setMuted(!muted); return; }
+  if (e.code === 'KeyN') { setVox(!VOX.on); if (state === 'play') showMsg('무전 음성 ' + (VOX.on ? '켜짐' : '꺼짐'), 1.6); return; }
   if (state !== 'play') return;
   action({ KeyF: 'aam', KeyR: 'arm', KeyT: 'wing', KeyY: 'wing2', KeyU: 'wing3', KeyZ: 'cover', KeyC: 'desig', Digit2: 'desig2', Digit3: 'desig3', KeyG: 'agm', KeyB: 'bomb', KeyX: 'flare', KeyQ: 'breakL', KeyE: 'breakR', KeyV: 'flareBreak' }[e.code]);
 });
@@ -3861,6 +3941,7 @@ document.addEventListener('visibilitychange', () => { // 전화·앱 전환 등�
 for (const ev of ['gesturestart', 'gesturechange', 'dblclick', 'contextmenu']) document.addEventListener(ev, e => { if (isTouch) e.preventDefault(); }, { passive: false });
 function startGame() {
   initAudio(); if (AC && AC.state === 'suspended') AC.resume();
+  voxStop(); voxUnlock();
   mobileSetup();
   mouse.aim.set(0, 0, -1); mouse.btnL = false; if (mouse.active) lockMouse();
   clearWorld(); setupGround(); resetPlayer(); spawnWingman(false, 2); spawnWingman(false, 3);
@@ -3874,11 +3955,12 @@ function startGame() {
 function togglePause() {
   if (state === 'play' && document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) { } }
   else if (state === 'paused' && mouse.active) lockMouse();
-  if (state === 'play') { state = 'paused'; pauseEl.classList.remove('hidden'); if (AC) AC.suspend(); }
+  if (state === 'play') { state = 'paused'; voxStop(); pauseEl.classList.remove('hidden'); if (AC) AC.suspend(); }
   else if (state === 'paused') { state = 'play'; pauseEl.classList.add('hidden'); if (AC) AC.resume(); }
 }
 function endScreen(title, text, win) {
   if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) { } }
+  voxStop();
   state = win ? 'win' : 'dead';
   document.getElementById('endTitle').textContent = title;
   document.getElementById('endText').textContent = text;
@@ -3887,6 +3969,7 @@ function endScreen(title, text, win) {
 }
 document.getElementById('startBtn').addEventListener('click', startGame);
 document.getElementById('resumeBtn').addEventListener('click', togglePause);
+document.getElementById('voxBtn').addEventListener('click', () => setVox(!VOX.on)); voxBtnLabel();
 document.getElementById('restartBtn').addEventListener('click', startGame);
 document.getElementById('againBtn').addEventListener('click', startGame);
 document.getElementById('continueBtn').addEventListener('click', () => { state = 'play'; endEl.classList.add('hidden'); });
@@ -4803,7 +4886,7 @@ function step(dt) {
   updatePlayer(dt);
   updateFlights(dt);
   for (const e of enemies) { pickEnemyTarget(e, dt); updateFighter(e, dt); }
-  updateAllies(dt);
+  updateAllies(dt); voxPump();
   enemies = enemies.filter(e => !e.dead);
   updateIADS(dt);
   for (const g of grounds) updateGround(g, dt);
