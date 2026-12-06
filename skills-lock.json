@@ -98,6 +98,13 @@
       "source": "anthropics/skills",
       "sourceType": "github"
     },
+    "performance-optimization": {
+      "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
+      "computedHash": "69735198fb3e40890fd3a23ba558bff42fb8d69187579048abc39f4a3f0e55de",
+      "skillPath": "skills/disciplines/performance-optimization/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
+    },
     "phaser-arcade-physics": {
       "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
       "computedHash": "8160ab4608c62100e2e5a1b4d62ceffc25eb54e3976bed476f78eb06be7fcabc",
