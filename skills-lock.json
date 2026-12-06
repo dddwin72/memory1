@@ -154,6 +154,13 @@
       "source": "gamedev-skills/awesome-gamedev-agent-skills",
       "sourceType": "github"
     },
+    "survival-crafting": {
+      "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
+      "computedHash": "92be358e06dd4cf07b26394147a5a84b391ab18a9011da5c2f2af90bd6915588",
+      "skillPath": "skills/genres/survival-crafting/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
+    },
     "threejs-game": {
       "commit": "53676bd2a524989745ce7cbd4128c17e8a20dd3d",
       "computedHash": "1e7f88f5b604224419d4c68b055e031dd7066977c83bd140830c7865e2ec5083",
