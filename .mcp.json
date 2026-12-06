@@ -7,7 +7,9 @@
         "-c",
         "cd content-agency-mcp-server && { [ -f dist/index.js ] || { npm install && npm run build; } >&2; } && exec node dist/index.js"
       ],
-      "env": {}
+      "env": {
+        "CONTENT_AGENCY_GIT_BRANCH": "agency-data"
+      }
     }
   }
 }

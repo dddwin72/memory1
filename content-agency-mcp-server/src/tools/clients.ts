@@ -50,7 +50,7 @@ Example: "강남 필라테스 스튜디오를 월 40만원, 블로그+인스타 
     async args => {
       const now = nowKst();
       const client: Client = { id: newId("cl"), ...args, status: "active", created_at: now, updated_at: now };
-      await update(data => data.clients.push(client));
+      await update(`Add client ${client.name}`, data => data.clients.push(client));
       return jsonResult(client);
     }
   );
@@ -80,7 +80,7 @@ Example: "라온 헤어살롱 요금을 35만원으로 올려줘" -> client_id +
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     async ({ client_id, ...changes }) => {
-      const client = await update(data => {
+      const client = await update(`Update client ${client_id}`, data => {
         const c = findClient(data, client_id);
         for (const [k, v] of Object.entries(changes)) {
           if (v !== undefined) (c as Record<string, unknown>)[k] = v;

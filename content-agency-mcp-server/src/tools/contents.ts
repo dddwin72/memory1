@@ -61,7 +61,7 @@ Write the body in the client's tone (see agency_get_client). Returns the saved i
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async args => {
-      const content = await update(data => {
+      const content = await update(`Add ${args.channel} content: ${args.title}`, data => {
         const client = findClient(data, args.client_id);
         if (!client.channels.includes(args.channel)) {
           throw new Error(
@@ -107,7 +107,7 @@ Example: "ct_1234 발행 완료, 링크는 https://blog.naver.com/..." -> status
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     async ({ content_id, ...changes }) => {
-      const content = await update(data => {
+      const content = await update(`Update content ${content_id}`, data => {
         const c = findContent(data, content_id);
         for (const [k, v] of Object.entries(changes)) {
           if (v !== undefined) (c as Record<string, unknown>)[k] = v;
@@ -131,7 +131,7 @@ Example: "ct_1234 발행 완료, 링크는 https://blog.naver.com/..." -> status
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
     },
     async ({ content_id }) => {
-      const removed = await update(data => {
+      const removed = await update(`Delete content ${content_id}`, data => {
         const c = findContent(data, content_id);
         data.contents = data.contents.filter(x => x.id !== content_id);
         return c;
