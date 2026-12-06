@@ -115,7 +115,11 @@ export function update<T>(message: string, fn: (data: Data) => T): Promise<T> {
   const next = queue.then(async () => {
     await whenReady();
     for (let attempt = 1; ; attempt++) {
-      if (BRANCH) await gitsync.pull(BRANCH);
+      if (BRANCH) {
+        await gitsync.pull(BRANCH).catch((error: Error) => {
+          throw new Error(`Not saved: ${error.message.trim()} Nothing was changed; try again.`);
+        });
+      }
       const data = await load();
       const result = fn(data);
       await save(data);

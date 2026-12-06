@@ -77,6 +77,27 @@ try {
   assert.equal(log.trim().split("\n").length, 11, "one commit per change");
   assert.equal(git(join(root, "remote.git"), "ls-tree", "--name-only", "agency-data").trim(), "data.json");
 
+  // A change that cannot reach the remote must leave the data unchanged and say "Not saved":
+  // first with the remote unreachable, then with fetch working but push failing
+  const tryAdd = () =>
+    a.callTool({
+      name: "agency_create_client",
+      arguments: { name: "실패", category: "미용실", location: "서울", channels: ["blog"], monthly_fee: 1, monthly_quota: 1 }
+    });
+  const aRepo = join(root, "a");
+  for (const urlArgs of [["origin"], ["--push", "origin"]]) {
+    git(aRepo, "remote", "set-url", ...urlArgs, join(root, "missing.git"));
+    const failed = await tryAdd();
+    assert.equal(failed.isError, true, "an unpushed change must be reported as an error");
+    assert.match((failed.content as { text: string }[])[0].text, /^Not saved/);
+    git(aRepo, "remote", "set-url", ...urlArgs, join(root, "remote.git"));
+    assert.equal(await total(a), 11, "the failed change is rolled back locally");
+  }
+  await addClient(a, "복구 후");
+  const final = JSON.parse(git(join(root, "remote.git"), "show", "agency-data:data.json"));
+  assert.equal(final.clients.length, 12, "the remote has the later change and not the failed ones");
+  assert.ok(!final.clients.some((c: { name: string }) => c.name === "실패"));
+
   console.error("Sync test passed");
 } finally {
   await Promise.all(clients.map(c => c.close()));
