@@ -28,6 +28,13 @@
       "source": "Leonxlnx/taste-skill",
       "sourceType": "github"
     },
+    "dialogue-systems": {
+      "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
+      "computedHash": "908b808dd9e650a9e23a564c010df75ea7f2e3089dff7e95fde430a1c81eee75",
+      "skillPath": "skills/disciplines/dialogue-systems/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
+    },
     "find-skills": {
       "commit": "71e158fd4abf3aa2f1c9d51d06e83d74a1cfa862",
       "computedHash": "7bc223e2aafbdbf6e50ea243ba6ef67fe432bb069ab439fea0390795dac0bf7f",
