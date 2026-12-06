@@ -62,7 +62,7 @@ claude mcp add content-agency -e CONTENT_AGENCY_DATA=/path/to/data.json -- node 
 - 서버는 저장소와 별도의 worktree 폴더에 브랜치를 꺼내 두므로, 작업 중인 코드 checkout은 건드리지 않습니다.
 - 변경할 때마다 먼저 원격의 최신 데이터를 받고, 바꾼 뒤 커밋해서 push합니다. 변경 하나가 커밋 하나입니다.
 - 다른 세션이 먼저 push했으면 최신 데이터 위에 그 변경을 다시 적용합니다(최대 8번).
-- push가 네트워크 문제로 실패하면 도구가 오류로 알려 주고, 다음 변경 때 다시 push합니다.
+- GitHub에서 최신 데이터를 받지 못하거나 push에 실패하면, 그 변경은 되돌리고 "Not saved" 오류로 알려 줍니다. GitHub에 올라간 변경만 저장된 것으로 칩니다.
 
 ## Claude Desktop에 연결
 

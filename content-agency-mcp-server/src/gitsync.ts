@@ -4,11 +4,12 @@
  *
  * - init(): fetches the branch and checks it out into the worktree (creating the branch if it is new)
  * - pull(): fast-forwards the worktree to the remote before a change
- * - commitAndPush(): commits data.json and pushes; returns "rejected" if the remote moved first
+ * - commitAndPush(): commits data.json and pushes; rolls back and returns "rejected" if the remote moved first,
+ *   rolls back and throws if the push fails for any other reason
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -67,7 +68,23 @@ export async function pull(branch: string): Promise<void> {
   await git(repo, "reset", "--quiet", "--hard", `${REMOTE}/${branch}`);
 }
 
+/** Puts the worktree back to `prev` (or to an empty, commit-less branch), dropping an unpushed change. */
+async function rollback(branch: string, prev: string): Promise<void> {
+  if (prev) {
+    await git(WORKTREE, "reset", "--quiet", "--hard", prev);
+  } else {
+    await git(WORKTREE, "update-ref", "-d", `refs/heads/${branch}`);
+    await git(WORKTREE, "rm", "-rf", "--quiet", "--cached", "--ignore-unmatch", ".");
+    await rm(join(WORKTREE, "data.json"), { force: true });
+  }
+}
+
+/**
+ * Commits data.json and pushes it. Either the change reaches the remote, or it is rolled back:
+ * a change that exists only on this machine would be lost with the container, so it never counts as saved.
+ */
 export async function commitAndPush(branch: string, message: string): Promise<"pushed" | "rejected" | "unchanged"> {
+  const prev = await git(WORKTREE, "rev-parse", "--verify", "--quiet", "HEAD").catch(() => "");
   await git(WORKTREE, "add", "data.json");
   const status = await git(WORKTREE, "status", "--porcelain", "data.json");
   if (!status) return "unchanged";
@@ -81,11 +98,12 @@ export async function commitAndPush(branch: string, message: string): Promise<"p
     await git(WORKTREE, "push", "--quiet", REMOTE, `HEAD:refs/heads/${branch}`);
     return "pushed";
   } catch (error) {
+    await rollback(branch, prev);
     const msg = String((error as { stderr?: string }).stderr ?? error);
     if (/rejected|non-fast-forward|fetch first/i.test(msg)) return "rejected";
     throw new Error(
-      `The change is saved on this machine but could not be pushed to GitHub (${msg.trim().split("\n").pop()}). ` +
-        "It is not shared with other sessions yet; the next change will try again."
+      `Not saved: the change could not be pushed to GitHub (${msg.trim().split("\n").pop()}). ` +
+        "Nothing was changed. Check the network or GitHub access, then try again."
     );
   }
 }
