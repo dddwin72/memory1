@@ -1,0 +1,95 @@
+{
+ "note": "Credits for the photographs in this folder: photos.mjs credits prints the footer block for the ones the pages use.",
+ "photos": [
+  {
+   "file": "photo-f179905146.webp",
+   "files": [
+    "photo-f179905146-500.webp",
+    "photo-f179905146-960.webp",
+    "photo-f179905146.webp"
+   ],
+   "id": "f179905146",
+   "alt": "Pilates reformer pic",
+   "by": "Payam.nazeri96",
+   "licence": "CC BY-SA 4.0",
+   "licenceUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+   "page": "https://commons.wikimedia.org/wiki/File:Pilates_reformer_pic.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "file": "photo-f77785256.webp",
+   "files": [
+    "photo-f77785256-500.webp",
+    "photo-f77785256-960.webp",
+    "photo-f77785256.webp"
+   ],
+   "id": "f77785256",
+   "alt": "Pilates reformer",
+   "by": "Maddi Bazzocco",
+   "licence": "CC0",
+   "licenceUrl": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "page": "https://commons.wikimedia.org/wiki/File:Pilates_reformer.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "file": "photo-f61601237.webp",
+   "files": [
+    "photo-f61601237-500.webp",
+    "photo-f61601237-960.webp",
+    "photo-f61601237.webp"
+   ],
+   "id": "f61601237",
+   "alt": "Mulher a praticar Pilates num estúdio completo",
+   "by": "Helderoliveira",
+   "licence": "CC BY-SA 4.0",
+   "licenceUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+   "page": "https://commons.wikimedia.org/wiki/File:Mulher_a_praticar_Pilates_num_est%C3%BAdio_completo.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "file": "photo-f4074787.webp",
+   "files": [
+    "photo-f4074787-500.webp",
+    "photo-f4074787-960.webp",
+    "photo-f4074787.webp"
+   ],
+   "id": "f4074787",
+   "alt": "Pilates 01",
+   "by": "J. Vílchez",
+   "licence": "Public domain",
+   "licenceUrl": "https://creativecommons.org/publicdomain/mark/1.0/",
+   "page": "https://commons.wikimedia.org/wiki/File:Pilates_01.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "file": "photo-f47503865.webp",
+   "files": [
+    "photo-f47503865-500.webp",
+    "photo-f47503865-960.webp",
+    "photo-f47503865.webp"
+   ],
+   "id": "f47503865",
+   "alt": "Pilates-sivulankku",
+   "by": "Helisusa",
+   "licence": "CC BY-SA 4.0",
+   "licenceUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+   "page": "https://commons.wikimedia.org/wiki/File:Pilates-sivulankku.jpg",
+   "source": "Wikimedia Commons"
+  },
+  {
+   "file": "photo-f148662623.webp",
+   "files": [
+    "photo-f148662623-500.webp",
+    "photo-f148662623-960.webp",
+    "photo-f148662623.webp"
+   ],
+   "id": "f148662623",
+   "alt": "Pilates Dachterrasse",
+   "by": "NikStryker",
+   "licence": "CC BY-SA 4.0",
+   "licenceUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+   "page": "https://commons.wikimedia.org/wiki/File:Pilates_Dachterrasse.jpg",
+   "source": "Wikimedia Commons"
+  }
+ ]
+}

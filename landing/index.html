@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="ko" data-type="service" data-radius="soft" data-buttons="block" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>꾸준소식: 필라테스·PT 스튜디오 블로그·인스타 대행</title>
+<meta name="description" content="수업 사진만 보내면 네이버 블로그 글, 플레이스 소식, 인스타 게시물을 만들어 사장님 확인 후 올려 드리는 월 구독 서비스입니다.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="꾸준소식: 필라테스·PT 스튜디오 블로그·인스타 대행">
+<meta property="og:description" content="사진과 메모만 보내면 블로그·플레이스·인스타를 주 2~3회 올려 드립니다.">
+<meta property="og:image" content="share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#f7f9fa">
+<!-- <link rel="canonical" href="https://[the client's domain]/"> -->
+<meta name="site-kind" content="other">
+<meta name="page-type" content="service">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- the dealt pairing (red-hat) has no Hangul: a Korean page sets one family that does, at the same weights -->
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/icons/icon.css">
+<style>
+:root {
+  --p-bg: #f7f9fa; --p-surface: #ecf0f2; --p-ink: #1f3038; --p-muted: #5d6b72;
+  --p-accent: #0d7480; --p-accent-ink: #ffffff; --p-action: #0d7480; --p-action-ink: #ffffff;
+  --p-inv-bg: #1f3038; --p-inv-surface: #2c3c44; --p-inv-ink: #f7f9fa; --p-inv-muted: #9ea7ab;
+  --p-inv-accent: #f7f9fa; --p-inv-accent-ink: #1f3038; --p-inv-action: #f7f9fa; --p-inv-action-ink: #1f3038;
+  --font-display: "IBM Plex Sans KR", system-ui, sans-serif;
+  --font-text: "IBM Plex Sans KR", system-ui, sans-serif;
+  --display-weight: 400;
+  --display-tracking: -0.025em;
+  --display-tracking-xl: -0.035em;
+}
+</style>
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script src="assets/backgrounds/backgrounds.js"></script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/word-highlight/moment.js">
+<style>
+  /* Korean wraps by word, never inside one */
+  h1, h2, h3, p, li, dd, .rows__name { word-break: keep-all; }
+  #steps .panel { --p-h: 336px; }
+  #trial .frame--photo { aspect-ratio: 4 / 3; }
+  @media (min-width: 640px) and (max-width: 1279px) { #steps { --h: 2 } }
+  @media (max-width: 639px) { #steps .panel { --p-h: 240px; } #trial .frame--photo { aspect-ratio: 4 / 5; } }
+</style>
+</head>
+<body>
+<!-- type: service
+     deal: hero split (film dealt first and dealt again: no film), nav nav-split, close close-type, footer footer-dark,
+     rhythm space, buttons block, mark arc, palette cool-white-slate, type red-hat (set in IBM Plex Sans KR for Hangul)
+     moments: word-highlight in #principle (photo-chapters dealt too, left out: only six photographs, all stand-ins) -->
+
+<header class="nav nav--split">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">본문 바로가기</a>
+    <a class="nav__logo" href="#top"><span class="mark" data-mark="arc" aria-hidden="true"></span>꾸준소식</a>
+    <nav class="nav__links" aria-label="주 메뉴">
+      <div class="nav__item">
+        <a class="nav__link" href="#services">하는 일 <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        <div class="nav__menu">
+          <div class="wrap grid">
+            <div class="menu-col span-3">
+              <p class="t-label">검색에 보이는 글</p>
+              <a href="#services">네이버 블로그 글<span>수업과 새 프로그램 소개</span></a>
+              <a href="#services">플레이스 소식<span>이벤트와 휴무 안내</span></a>
+            </div>
+            <div class="menu-col span-3">
+              <p class="t-label">손님과 나누는 글</p>
+              <a href="#services">인스타 게시물<span>같은 사진으로 피드 게시물</span></a>
+              <a href="#services">리뷰 답글 초안<span>매장 말투로 쓴 답글</span></a>
+              <a href="#services">월간 리포트<span>글이 데려온 문의 정리</span></a>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="nav__item"><a class="nav__link" href="#steps">진행 방식</a></div>
+      <div class="nav__item"><a class="nav__link" href="#principle">원칙</a></div>
+      <div class="nav__item"><a class="nav__link" href="#faq">질문</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--primary" href="#trial">무료 체험 신청</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="메뉴">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero hero--split" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text grid hero__grid">
+      <div class="hero__text span-5">
+        <h1 id="hero-h">필라테스&#8288;·&#8288;PT 스튜디오 블로그 대행</h1>
+        <p class="hero__lead">수업 사진과 메모 한두 줄만 보내 주세요. 네이버 블로그 글, 플레이스 소식, 인스타 게시물을 만들어 사장님 확인을 받고 주 2~3회 올립니다.</p>
+        <div class="btn-row"><a class="btn btn--primary" href="#trial">무료 체험 신청<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a><a class="btn btn--secondary" href="#services">하는 일 보기</a></div>
+      </div>
+      <div class="hero__media span-6 start-7">
+        <img src="assets/img/photo-f179905146.webp" alt="큰 창과 흰 커튼이 있는 스튜디오에서 리포머 위에 무릎을 꿇고 스트레칭하는 회원" style="--ly-pos: 58% 50%" fetchpriority="high" data-source="stand-in" data-subject="pilates studio">
+        <div class="ly-float">
+          <div class="ly-float__row"><span>사장님 할 일</span><span>2가지</span></div>
+          <div class="ly-float__title">사진 보내기, 올리기 전 확인하기</div>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="section" id="services" aria-labelledby="services-h">
+    <div class="wrap">
+      <div class="grid grid--top fill">
+        <div class="span-5">
+          <div class="section-head">
+            <h2 id="services-h">매달 만드는 콘텐츠</h2>
+            <p>모든 글은 사장님이 읽고 고친 뒤에 올라갑니다.</p>
+          </div>
+          <ul class="rows">
+            <li><span class="rows__name">네이버 블로그 글</span><p>수업, 새 프로그램, 이벤트를 매장 사진으로 소개합니다.</p></li>
+            <li><span class="rows__name">플레이스 소식</span><p>이벤트와 휴무 소식을 플레이스에 올립니다.</p></li>
+            <li><span class="rows__name">인스타 게시물</span><p>같은 사진으로 피드 게시물을 만듭니다.</p></li>
+            <li><span class="rows__name">리뷰 답글 초안</span><p>새 리뷰마다 매장 말투로 답글 초안을 써 둡니다.</p></li>
+            <li><span class="rows__name">월간 리포트</span><p>어떤 글이 문의로 이어졌는지 정리합니다.</p></li>
+          </ul>
+        </div>
+        <div class="frame frame--photo frame--fill span-6 start-7">
+          <img class="frame__img" src="assets/img/photo-f77785256.webp" alt="리포머가 놓인 밝은 스튜디오에서 아령을 들고 팔을 벌린 회원" style="object-position: 45% 30%" loading="lazy" data-source="stand-in" data-subject="pilates class">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section statement" id="principle" data-moment="word-highlight" aria-label="운영 원칙">
+    <div class="wrap">
+      <p class="t-label">운영 원칙</p>
+      <p class="mo-wh__text">허위 리뷰, 순위 조작, 대가를 밝히지 않은 체험단 글은 <strong>쓰지 않습니다.</strong> 그런 글 하나로 매장 플레이스가 정지되면, 그 손해는 저희가 아니라 사장님 몫이기 때문입니다.</p>
+    </div>
+  </section>
+
+  <section class="section" id="steps" style="--hm: 2" aria-labelledby="steps-h">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="steps-h">시작부터 발행까지 3단계</h2>
+        <p>사장님 시간은 사진 찍는 몇 분과 확인하는 몇 분이면 됩니다.</p>
+      </div>
+      <div class="grid">
+        <article class="card card--row span-4">
+          <span class="step-num">1</span>
+          <h3>사진과 메모 보내기</h3>
+          <p>수업 장면이나 새 기구 사진에 한두 줄 메모를 붙여 보냅니다.</p>
+          <div class="panel"><img class="frame__img" src="assets/img/photo-f61601237-960.webp" alt="강사가 체어 기구 위에서 회원의 옆구리 스트레칭을 잡아 주는 장면" loading="lazy" data-source="stand-in" data-subject="pilates coaching"></div>
+        </article>
+        <article class="card card--row span-4">
+          <span class="step-num">2</span>
+          <h3>초안 읽고 고치기</h3>
+          <p>블로그 글과 게시물 초안을 받아 보고, 고칠 곳만 알려 주세요.</p>
+          <div class="panel"><img class="frame__img" src="assets/img/photo-f4074787-960.webp" alt="매트 위에서 한쪽 팔과 다리를 뻗어 균형을 잡는 회원" loading="lazy" data-source="stand-in" data-subject="mat pilates"></div>
+        </article>
+        <article class="card card--row span-4">
+          <span class="step-num">3</span>
+          <h3>정한 날에 올리기</h3>
+          <p>확인한 글만 정한 요일에 올리고, 달마다 결과를 리포트로 보냅니다.</p>
+          <div class="panel"><img class="frame__img" src="assets/img/photo-f47503865-960.webp" alt="거울 앞 파란 매트에서 사이드 플랭크를 하는 회원" style="object-position: 50% 45%" loading="lazy" data-source="stand-in" data-subject="mat pilates"></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="faq" aria-labelledby="faq-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-5 section-head">
+          <h2 id="faq-h">자주 묻는 질문</h2>
+        </div>
+        <div class="faq span-6 start-7">
+          <div class="faq__item"><h3>AI가 쓴 글은 티가 나지 않나요?</h3><p>매장 사진과 사장님이 보낸 정보로 쓰고, 올리기 전에 사장님이 읽고 고칩니다. 첫 달 결과를 보고 계속할지 정하시면 됩니다.</p></div>
+          <div class="faq__item"><h3>상위 노출을 보장하나요?</h3><p>보장하지 않습니다. 순위를 조작하지 않고, 꾸준히 올려 노출을 쌓는 방식입니다.</p></div>
+          <div class="faq__item"><h3>효과가 없으면 어떻게 하나요?</h3><p>약정이 없어 월 단위로 해지할 수 있습니다. 매달 리포트로 어떤 글이 문의로 이어졌는지 보여 드립니다.</p></div>
+          <div class="faq__item"><h3>가격은 얼마인가요?</h3><p>체험 신청 뒤 매장 규모와 올릴 횟수를 듣고 답장으로 안내합니다.</p></div>
+          <div class="faq__item"><h3>병원이나 한의원도 맡길 수 있나요?</h3><p>맡지 않습니다. 의료광고는 심의 대상이라 저희 방식으로는 다룰 수 없습니다.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="trial" style="--hm: 2" aria-labelledby="trial-h">
+    <div class="wrap">
+      <div class="grid grid--top fill">
+        <div class="span-5 stack-6">
+          <div class="section-head">
+            <h2 id="trial-h">무료 체험 신청서</h2>
+            <p>매장 이름과 동네, 이메일을 남겨 주세요. 체험 기간과 진행 방식은 이메일 답장으로 안내합니다.</p>
+          </div>
+          <div class="frame frame--photo">
+            <img class="frame__img" src="assets/img/photo-f148662623-960.webp" alt="강가 옥상 테라스에서 매트를 깔고 함께 동작을 하는 회원들" loading="lazy" data-source="stand-in" data-subject="group class">
+          </div>
+        </div>
+        <div class="span-6 start-7">
+          <form class="form" action="mailto:hello@kkujun.example" method="post" enctype="text/plain" data-endpoint="" data-sent="무료 체험 신청이 들어왔습니다. 이메일로 답장드립니다." novalidate>
+            <div class="field field--full"><label for="f-shop">매장 이름</label>
+              <input id="f-shop" name="shop" type="text" autocomplete="organization" required aria-describedby="f-shop-err">
+              <p class="field__error" id="f-shop-err" hidden>매장 이름을 적어 주세요.</p></div>
+            <div class="field"><label for="f-kind">업종</label>
+              <input id="f-kind" name="kind" type="text" autocomplete="off" required aria-describedby="f-kind-err">
+              <p class="field__error" id="f-kind-err" hidden>필라테스, PT처럼 업종을 적어 주세요.</p></div>
+            <div class="field"><label for="f-area">동네</label>
+              <input id="f-area" name="area" type="text" autocomplete="address-level2" required aria-describedby="f-area-err">
+              <p class="field__error" id="f-area-err" hidden>매장이 있는 동네를 적어 주세요.</p></div>
+            <div class="field field--full"><label for="f-email">이메일</label>
+              <input id="f-email" name="email" type="email" autocomplete="email" inputmode="email" required aria-describedby="f-email-err">
+              <p class="field__error" id="f-email-err" hidden>@가 들어간 이메일 주소를 적어 주세요.</p></div>
+            <div class="btn-row"><button class="btn btn--primary" type="submit">무료 체험 신청</button></div>
+            <p class="form__status" role="status" data-form-status></p>
+            <p class="t-small muted">보내 주신 내용을 읽고 이메일로 답장합니다.</p>
+          </form>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer closing footer--dark ground-inverse" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--type">
+      <div class="section-head">
+        <h2 id="close-h">사진만 보내면 되는 블로그 대행</h2>
+        <p class="t-small muted">약정 없이 월 단위로 이용합니다.</p>
+      </div>
+      <a class="btn btn--primary btn--xl" href="#trial">무료 체험 신청<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
+    </div>
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-4 stack-4">
+          <a class="nav__logo" href="#top"><span class="mark" data-mark="arc" aria-hidden="true"></span>꾸준소식</a>
+          <p class="footer__lede">필라테스·PT 스튜디오의 블로그, 플레이스, 인스타를 월정액으로 대신 올립니다.</p>
+        </div>
+        <div class="span-2 start-7 footer__col"><h3>서비스</h3><ul><li><a href="#services">하는 일</a></li><li><a href="#steps">진행 방식</a></li></ul></div>
+        <div class="span-2 start-9 footer__col"><h3>원칙</h3><ul><li><a href="#principle">운영 원칙</a></li></ul></div>
+        <div class="span-2 start-11 footer__col"><h3>문의</h3><ul><li><a href="#faq">자주 묻는 질문</a></li><li><a href="#trial">체험 신청서</a></li></ul></div>
+      </div>
+      <div class="footer__legal">
+        <span>&copy; 2026 꾸준소식</span>
+        <div class="socials"></div>
+        <a class="credits" href="credits.html">Photographs via Wikimedia Commons</a>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+</body>
+</html>
