@@ -3,15 +3,22 @@
   "version": "1.0.0",
   "description": "MCP server for running a local-store content agency: clients, blog/place/instagram content, publishing schedule and monthly reports",
   "type": "module",
-  "bin": { "content-agency-mcp-server": "dist/index.js" },
-  "files": ["dist"],
+  "bin": {
+    "content-agency-mcp-server": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
     "dev": "tsx watch src/index.ts",
-    "smoke": "tsx scripts/smoke.ts"
+    "smoke": "tsx scripts/smoke.ts",
+    "sync-test": "tsx scripts/sync-test.ts"
   },
-  "engines": { "node": ">=20.3" },
+  "engines": {
+    "node": ">=20.3"
+  },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
     "zod": "^4.2.0"
