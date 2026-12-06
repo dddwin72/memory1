@@ -63,6 +63,13 @@
       "source": "gamedev-skills/awesome-gamedev-agent-skills",
       "sourceType": "github"
     },
+    "physics-tuning": {
+      "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
+      "computedHash": "f77d7a97e3d2acad3310ac23ad7cf1cbe1e6e189f41a8c2cfe88bce07dd0bd93",
+      "skillPath": "skills/disciplines/physics-tuning/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
+    },
     "platformer": {
       "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
       "computedHash": "8f3e391b1dd8f138d2ab83c13ddbb94230b36d9c4273e1b4e7bb04878853c81f",
