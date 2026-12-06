@@ -91,6 +91,13 @@
       "source": "gamedev-skills/awesome-gamedev-agent-skills",
       "sourceType": "github"
     },
+    "save-systems": {
+      "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
+      "computedHash": "5248469a72bb24bc02e137d59b92ae1286be94ccc76a0ef5560140545517f875",
+      "skillPath": "skills/disciplines/save-systems/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
+    },
     "threejs-game": {
       "commit": "53676bd2a524989745ce7cbd4128c17e8a20dd3d",
       "computedHash": "1e7f88f5b604224419d4c68b055e031dd7066977c83bd140830c7865e2ec5083",
