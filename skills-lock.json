@@ -21,6 +21,13 @@
       "source": "vercel-labs/skills",
       "sourceType": "github"
     },
+    "game-ai": {
+      "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
+      "computedHash": "f8e19076e9f79447fc94b553c656d15e8461e21d896e7d22b53c45a18c6e6bc6",
+      "skillPath": "skills/disciplines/game-ai/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
+    },
     "game-feel": {
       "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
       "computedHash": "7b028b48ac7ed34951296f0d0265283f097dff0a6165441caae6135c9b9d7a2d",
