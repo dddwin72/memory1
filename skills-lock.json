@@ -28,6 +28,13 @@
       "source": "anthropics/skills",
       "sourceType": "github"
     },
+    "phaser-arcade-physics": {
+      "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
+      "computedHash": "8160ab4608c62100e2e5a1b4d62ceffc25eb54e3976bed476f78eb06be7fcabc",
+      "skillPath": "skills/web-engines/phaser-arcade-physics/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
+    },
     "phaser-core": {
       "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
       "computedHash": "e7ec1d7ecf1d26e003ef20a695aac7d9cf92712820fa54399401539fb31161c4",
