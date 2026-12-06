@@ -21,6 +21,13 @@
       "source": "gamedev-skills/awesome-gamedev-agent-skills",
       "sourceType": "github"
     },
+    "level-design": {
+      "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
+      "computedHash": "f150b2062dff70863a6efcbf51e2b574acee303aac7f7676e384980db5947b82",
+      "skillPath": "skills/disciplines/level-design/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
+    },
     "make-game": {
       "commit": "53676bd2a524989745ce7cbd4128c17e8a20dd3d",
       "computedHash": "bbea741aa3a17172bed90ef5394454c949cc466c5b5f2c7b87b885d4ec7f876f",
