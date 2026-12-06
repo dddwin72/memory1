@@ -153,6 +153,13 @@
       "skillPath": "skills/threejs-game/SKILL.md",
       "source": "opusgamelabs/game-creator",
       "sourceType": "github"
+    },
+    "visual-novel": {
+      "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
+      "computedHash": "9018900cb40b42f0bfcc20a463c1e872526c218f68170706034826ea80fb0720",
+      "skillPath": "skills/genres/visual-novel/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
     }
   },
   "version": 2
