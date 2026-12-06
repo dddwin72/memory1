@@ -11,6 +11,7 @@
 | `agency_create_client` | 고객 매장 등록 (업종, 지역, 채널, 월 요금, 월 발행 건수, 톤) |
 | `agency_update_client` | 매장 정보·상태 변경 (`active` / `paused` / `churned`) |
 | `agency_list_clients` | 매장 목록 (상태·채널·검색어 필터, 페이지 나눔) |
+| `agency_delete_client` | 매장과 그 매장의 콘텐츠를 영구 삭제 (매장 이름을 정확히 입력해야 실행) |
 | `agency_get_client` | 매장 상세 + 콘텐츠 현황 + 최근 콘텐츠 10개 |
 | `agency_create_content` | 콘텐츠 저장 (blog / place / instagram, 해시태그, 예약일) |
 | `agency_update_content` | 수정, 작업 단계 이동: draft → review → approved → scheduled → published |

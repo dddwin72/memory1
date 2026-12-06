@@ -35,6 +35,7 @@ try {
   assert.deepEqual(tools.map(t => t.name).sort(), [
     "agency_create_client",
     "agency_create_content",
+    "agency_delete_client",
     "agency_delete_content",
     "agency_get_client",
     "agency_get_content",
@@ -108,6 +109,16 @@ try {
   await call("agency_delete_content", { content_id: insta.id });
   const gone = await client.callTool({ name: "agency_get_content", arguments: { content_id: insta.id } });
   assert.equal(gone.isError, true);
+
+  // Deleting a client needs its exact name, and removes its content too
+  const extra = sc(await call("agency_create_content", { client_id: pilates.id, channel: "place", title: "소식", body: "본문" }));
+  const wrongName = await client.callTool({ name: "agency_delete_client", arguments: { client_id: pilates.id, confirm_name: "숨필라테스" } });
+  assert.equal(wrongName.isError, true);
+  assert.match(text(wrongName), /Nothing was deleted/);
+  assert.match(text(await call("agency_delete_client", { client_id: pilates.id, confirm_name: "숨 필라테스" })), /1 content item/);
+  const gone2 = await client.callTool({ name: "agency_get_content", arguments: { content_id: extra.id } });
+  assert.equal(gone2.isError, true, "the client's content is deleted with it");
+  assert.equal(sc(await call("agency_list_clients", { response_format: "json" })).total, 1);
 
   const invalid = await client.callTool({ name: "agency_get_schedule", arguments: { from: "12/01", to: "2026-12-31" } });
   assert.equal(invalid.isError, true, "a malformed date should be rejected");

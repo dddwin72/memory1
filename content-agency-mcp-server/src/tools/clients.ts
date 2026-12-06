@@ -93,6 +93,38 @@ Example: "라온 헤어살롱 요금을 35만원으로 올려줘" -> client_id +
   );
 
   server.registerTool(
+    "agency_delete_client",
+    {
+      title: "Delete Client",
+      description: `Permanently delete a client store AND all of its content. This cannot be undone.
+
+To stop serving a client but keep its records and history, use agency_update_client with status='churned' instead.
+As a safety check, confirm_name must be the client's exact name (see agency_get_client).`,
+      inputSchema: z.strictObject({
+        client_id: z.string().min(1).describe("Client ID, e.g. 'cl_1a2b3c4d'"),
+        confirm_name: z.string().min(1).describe("The client's exact name, to confirm the right store is deleted")
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
+    },
+    async ({ client_id, confirm_name }) => {
+      const { name, removedContents } = await update(`Delete client ${client_id}`, data => {
+        const c = findClient(data, client_id);
+        if (c.name !== confirm_name.trim()) {
+          throw new Error(
+            `confirm_name '${confirm_name}' does not match this client's name '${c.name}'. Nothing was deleted. ` +
+              "Check the client_id, then pass its exact name."
+          );
+        }
+        const before = data.contents.length;
+        data.clients = data.clients.filter(x => x.id !== client_id);
+        data.contents = data.contents.filter(x => x.client_id !== client_id);
+        return { name: c.name, removedContents: before - data.contents.length };
+      });
+      return textResult(`Deleted client '${name}' (${client_id}) and its ${removedContents} content item(s).`);
+    }
+  );
+
+  server.registerTool(
     "agency_list_clients",
     {
       title: "List Clients",

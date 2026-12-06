@@ -91,7 +91,10 @@ try {
     assert.equal(failed.isError, true, "an unpushed change must be reported as an error");
     assert.match((failed.content as { text: string }[])[0].text, /^Not saved/);
     git(aRepo, "remote", "set-url", ...urlArgs, join(root, "remote.git"));
-    assert.equal(await total(a), 11, "the failed change is rolled back locally");
+    const local = await a.callTool({ name: "agency_list_clients", arguments: { query: "실패", response_format: "json" } });
+    assert.equal((local.structuredContent as { total: number }).total, 0, "the failed change is rolled back locally");
+    const remote = JSON.parse(git(join(root, "remote.git"), "show", "agency-data:data.json"));
+    assert.equal(remote.clients.length, 11, "the remote is unchanged");
   }
   await addClient(a, "복구 후");
   const final = JSON.parse(git(join(root, "remote.git"), "show", "agency-data:data.json"));
