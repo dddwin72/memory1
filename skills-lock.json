@@ -20,6 +20,13 @@
       "skillPath": "skills/mcp-builder/SKILL.md",
       "source": "anthropics/skills",
       "sourceType": "github"
+    },
+    "threejs-game": {
+      "commit": "53676bd2a524989745ce7cbd4128c17e8a20dd3d",
+      "computedHash": "1e7f88f5b604224419d4c68b055e031dd7066977c83bd140830c7865e2ec5083",
+      "skillPath": "skills/threejs-game/SKILL.md",
+      "source": "opusgamelabs/game-creator",
+      "sourceType": "github"
     }
   },
   "version": 2
