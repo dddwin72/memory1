@@ -114,7 +114,7 @@
       <b>마우스 버튼</b><span>왼쪽 기관포 · 오른쪽 공대공 · 가운데 공대지 · 휠 추력</span>
       <b>P / Esc</b><span>일시정지 (Esc는 마우스 잠금 해제)</span>
       <b>M</b><span>소리 켜기 / 끄기</span>
-      <b>N</b><span>윙맨 무전 음성 켜기 / 끄기</span>
+      <b>N</b><span>무전 음성(윙맨·AWACS) 켜기 / 끄기</span>
     </div>
     <div class="touchOnly" style="color:var(--ink);font-size:14px;line-height:1.55">
       <p style="color:var(--hud);margin:8px 0 4px"><b>스마트폰 조작</b> — 휴대폰을 가로로 눕혀 두 손으로 잡으세요. 세로로 들고 있어도 게임 화면은 가로로 돌아갑니다.</p>
@@ -122,7 +122,7 @@
       오른손 <b>기관포</b>(누르고 있기) · <b>공대공·레이더 미사일·공대지</b>(목표 록온 후) · <b>폭탄</b> · <b>플레어</b> · <b>회피</b><br>
       화면 위 <b>2번기 · 3번기</b>: 그 윙맨의 명령 전환(자유 → 엄호 → 지상 → 편대) · <b>전체</b>: 두 윙맨 함께 · <b>표적 지정</b>: 기수 정면의 표적을 그 윙맨이 공격(다시 누르면 해제)</p>
     </div>
-    <p>이륙: 추력 최대 → 속도 280km/h에서 기수 상승. 착륙 후 활주로에 정지하면 재무장·수리됩니다. 윙맨 무전은 음성으로도 들립니다(기기에 한국어 음성이 있을 때).</p>
+    <p>이륙: 추력 최대 → 속도 280km/h에서 기수 상승. 착륙 후 활주로에 정지하면 재무장·수리됩니다. 윙맨·AWACS 무전은 음성으로도 들립니다(기기에 한국어 음성이 있을 때).</p>
     <button class="btn" id="startBtn">출격</button>
   </div>
 </div>
@@ -1766,30 +1766,34 @@ function updateAudio(dt) {
   SND.breathT -= dt;
   if (air && gl > 5.5 && SND.breathT <= 0) { SND.breathT = 1.35; snd({ dur: .4, f: 1100, q: 1.4, type: 'bandpass', g: .06, bus: 'ck', att: .15 }); snd({ dur: .5, f: 600, q: 1, type: 'bandpass', g: .08, bus: 'ck', delay: .55, att: .04 }); }
 }
-// ---------------- 무전 음성: 윙맨 무전을 브라우저 음성 합성(TTS)으로 읽어 줌 + 무전기 효과(송수신 '칙' 소리, 잡음 바닥, 다른 소리 줄임) ----------------
+// ---------------- 무전 음성: 윙맨·AWACS 무전을 브라우저 음성 합성(TTS)으로 읽어 줌 + 무전기 효과(송수신 '칙' 소리, 잡음 바닥, 다른 소리 줄임) ----------------
 // 긴급 무전(브레이크·미사일 경고)은 하던 말을 끊고 먼저, 일상 무전은 밀리면 버림. 음성을 낼 수 없는 기기에서는 '칙' 소리만 남
-const VOX = { on: true, sup: typeof speechSynthesis !== 'undefined' && typeof SpeechSynthesisUtterance === 'function', q: [], cur: null, hold: 0, voice: { 2: null, 3: null }, same: true, listed: 0,
+// 말하는 이: 2·3 = 윙맨, 'A' = AWACS (차분한 목소리 + 송신 전 두 음 신호, 방위는 무전식 숫자로 한 자리씩)
+const VOX = { on: true, sup: typeof speechSynthesis !== 'undefined' && typeof SpeechSynthesisUtterance === 'function', q: [], cur: null, hold: 0, voice: { 2: null, 3: null, A: null }, pit: { 2: 1.15, 3: .75, A: .95 }, listed: 0,
   fails: 0, everOk: false, dead: false, warned: false, blipT: 0, fx: false, unlocked: false };
 try { VOX.on = localStorage.getItem('skystrike-vox') !== '0'; } catch (e) { }
 function voxVoices() { // 한국어 목소리 고르기: 둘 이상이면 2번기·3번기에 다른 목소리, 하나뿐이면 음높이로 구분
   if (!VOX.sup) return; let all = []; try { all = speechSynthesis.getVoices() || []; } catch (e) { }
   const ko = all.filter(v => /^ko/i.test(v.lang || '')).sort((a, b) => (b.localService ? 1 : 0) - (a.localService ? 1 : 0));   // 기기 내장 음성 먼저 (지연이 짧음)
-  VOX.listed = all.length; VOX.voice[2] = ko[0] || null; VOX.voice[3] = ko[1] || ko[0] || null; VOX.same = !ko[1];
+  VOX.listed = all.length; VOX.voice[2] = ko[0] || null; VOX.voice[3] = ko[1] || ko[0] || null; VOX.voice.A = ko[2] || ko[1] || ko[0] || null;
+  VOX.pit = ko[2] ? { 2: 1, 3: 1, A: 1 } : ko[1] ? { 2: 1, 3: 1, A: .8 } : { 2: 1.15, 3: .75, A: .95 };   // 목소리가 모자라면 음높이로 구분 (둘이면 AWACS가 3번기 목소리를 낮춰 씀)
 }
 if (VOX.sup) { voxVoices(); try { speechSynthesis.addEventListener('voiceschanged', voxVoices); } catch (e) { try { speechSynthesis.onvoiceschanged = voxVoices; } catch (e2) { } } }
 function voxAvail() { return VOX.sup && !VOX.dead && !(VOX.listed > 0 && !VOX.voice[2]); }   // 목소리 목록이 비어 있는 기기(일부 모바일)는 언어만 지정해 시도
+const VOXNUM = ['공', '하나', '둘', '삼', '넷', '오', '여섯', '칠', '팔', '아홉'];   // 무전에서 숫자를 부르는 방식
 function voxText(t) { // 화면용 문구 → 읽기용: 점수 표시 제거, 약어·기호를 소리 나는 대로
-  return t.replace(/\(\+\d+\)/g, '').replace(/FOX 2/g, '폭스 투').replace(/FOX 3/g, '폭스 쓰리').replace(/CHECK SIX/g, '체크 식스').replace(/SAM/g, '샘')
-    .replace(/(\d)\s*km/g, '$1 킬로미터').replace(/(\d)\s*%/g, '$1 퍼센트').replace(/\s*—\s*/g, ', ').replace(/[()]/g, ', ').replace(/·/g, ', ')
-    .replace(/([!?.])\s*,/g, '$1').replace(/(\s*,)+/g, ',').replace(/[,\s]+$/, '').trim();
+  return t.replace(/\(\+\d+\)/g, '').replace(/방위 (\d)(\d)(\d)/g, (m, a, b, c) => '방위 ' + [a, b, c].map(d => VOXNUM[d]).join(' ')).replace(/FOX 2/g, '폭스 투').replace(/FOX 3/g, '폭스 쓰리').replace(/CHECK SIX/g, '체크 식스').replace(/SAM/g, '샘')
+    .replace(/(\d)\s*km/g, '$1 킬로미터').replace(/(\d)\s*m\b/g, '$1 미터').replace(/(\d)\s*%/g, '$1 퍼센트').replace(/\s*—\s*/g, ', ').replace(/[()]/g, ', ').replace(/·/g, ', ')
+    .replace(/([!?.])\s*,/g, '$1').replace(/(\s*,)+/g, ',').replace(/\s{2,}/g, ' ').replace(/[,\s]+$/, '').trim();
 }
-function radioFx(on, quiet) { // 무전기 효과: 송신 시작·끝의 '칙' + 말하는 동안 잡음 바닥, 엔진 등 다른 소리는 살짝 줄여 말이 들리게
+function radioFx(on, quiet, aw) { // 무전기 효과: 송신 시작·끝의 '칙' + 말하는 동안 잡음 바닥, 엔진 등 다른 소리는 살짝 줄여 말이 들리게
   if (!AC) return;
-  if (SND && SND.radG) SND.radG.gain.setTargetAtTime(on && !muted ? .05 : 0, AC.currentTime, .03);
+  if (SND && SND.radG) SND.radG.gain.setTargetAtTime(on && !muted ? (aw ? .075 : .05) : 0, AC.currentTime, .03);
   if (muted) return;
   if (!quiet) snd(on ? { dur: .06, f: 2600, q: 1.5, type: 'bandpass', g: .2, bus: 'ck' } : { dur: .13, f: 1900, q: .9, type: 'bandpass', g: .22, bus: 'ck' });
   master.gain.setTargetAtTime(on ? .55 : .85, AC.currentTime, .08);
 }
+function awacsTone() { if (!AC || muted) return; tone({ f: 1250, dur: .07, g: .05, type: 'sine', bus: 'ck' }); tone({ f: 1660, dur: .09, g: .05, type: 'sine', bus: 'ck', delay: .09 }); }   // AWACS 송신 전 두 음 신호
 function voxStop() { // 말하던 무전과 대기 중인 무전을 모두 버림 (음소거·일시정지·재시작)
   VOX.q.length = 0; VOX.cur = null; if (VOX.sup) { try { speechSynthesis.cancel(); } catch (e) { } }
   if (VOX.fx) { VOX.fx = false; radioFx(false, true); } VOX.hold = performance.now() + 80;
@@ -1804,15 +1808,17 @@ function voxSay(num, text, pri) { // pri 2: 긴급(하던 말을 끊음) · 1: �
   if (!VOX.on || muted) return;
   const now = performance.now();
   if (!voxAvail()) { // 음성을 낼 수 없는 기기: 무전기 '칙' 소리만
-    if (AC && now > VOX.blipT) { VOX.blipT = now + 700; snd({ dur: .06, f: 2600, q: 1.5, type: 'bandpass', g: .2, bus: 'ck' }); snd({ dur: .13, f: 1900, q: .9, type: 'bandpass', g: .22, bus: 'ck', delay: .22 }); }
+    if (AC && now > VOX.blipT) { VOX.blipT = now + 700; if (num === 'A') awacsTone(); snd({ dur: .06, f: 2600, q: 1.5, type: 'bandpass', g: .2, bus: 'ck' }); snd({ dur: .13, f: 1900, q: .9, type: 'bandpass', g: .22, bus: 'ck', delay: .22 }); }
     if (!VOX.warned) { VOX.warned = true; showMsg(VOX.sup && !VOX.dead ? '무전 음성: 이 기기에 한국어 음성이 없어 무전 잡음만 납니다' : '무전 음성: 이 브라우저에서는 음성 합성을 쓸 수 없어 무전 잡음만 납니다', 3.5, '#93a4b0'); }
     return; }
-  const it = { num, text, pri, exp: now + (pri === 1 ? 5000 : 3500) };
-  if (pri === 2) { VOX.q = VOX.q.filter(i => i.pri === 2);   // 긴급: 밀린 일반 무전은 버리고, 일반 무전을 말하는 중이면 끊음
-    if (VOX.cur && VOX.cur.pri < 2) { VOX.cur = null; try { speechSynthesis.cancel(); } catch (e) { } if (VOX.fx) { VOX.fx = false; radioFx(false); } VOX.hold = now + 80; } }
-  else if (VOX.cur || VOX.q.length) {
+  if ((VOX.cur && VOX.cur.num === num && VOX.cur.text === text) || VOX.q.some(i => i.num === num && i.text === text)) return;   // 같은 말을 연달아 되풀이하지 않음
+  const aw = num === 'A', it = { num, text, pri, exp: now + (aw ? 9000 : pri === 1 ? 5000 : 3500) };   // AWACS 통보는 길고 조금 늦어도 쓸모 있어 오래 기다림
+  if (pri === 2) { VOX.q = VOX.q.filter(i => i.pri === 2 || i.num === 'A');   // 긴급: 밀린 윙맨 무전은 버리고(AWACS 통보는 남김), 일반 무전을 말하는 중이면 끊음
+    if (VOX.cur && VOX.cur.pri < 2) { VOX.cur = null; try { speechSynthesis.cancel(); } catch (e) { } if (VOX.fx) { VOX.fx = false; radioFx(false); } VOX.hold = now + 80; }
+    const k = VOX.q.findIndex(x => x.pri < 2); if (k < 0) VOX.q.push(it); else VOX.q.splice(k, 0, it); voxPump(); return; }
+  if (VOX.cur || VOX.q.length) {
     if (pri === 0 && VOX.q.length) return;
-    if (VOX.q.length >= 2) { const i = VOX.q.findIndex(x => x.pri < 2 && x.pri <= pri); if (i < 0) return; VOX.q.splice(i, 1); } }
+    if (VOX.q.length >= 2) { const i = VOX.q.findIndex(x => x.pri < 2 && x.pri <= pri && (aw || x.num !== 'A')); if (i < 0) return; VOX.q.splice(i, 1); } }   // 대기열이 차면 오래된 것을 밀어냄 — 윙맨 무전이 AWACS 통보를 밀어내지는 않음
   VOX.q.push(it); voxPump();
 }
 function voxPump() { // 대기열에서 다음 무전을 말함 (매 프레임 + 발화가 끝날 때 호출)
@@ -1826,14 +1832,14 @@ function voxPump() { // 대기열에서 다음 무전을 말함 (매 프레임 +
   if (!it) return;
   let u; try { u = new SpeechSynthesisUtterance(voxText(it.text)); } catch (e) { VOX.dead = true; return; }
   const v = VOX.voice[it.num]; u.lang = 'ko-KR'; if (v) u.voice = v;
-  u.rate = it.pri === 2 ? 1.4 : 1.25; u.pitch = VOX.same ? (it.num === 3 ? .75 : 1.15) : 1; u.volume = 1;
-  u.onstart = () => { if (VOX.cur !== it) return; it.started = true; VOX.everOk = true; VOX.fails = 0; VOX.fx = true; radioFx(true); };
+  u.rate = it.pri === 2 ? 1.4 : it.num === 'A' ? 1.15 : 1.25; u.pitch = VOX.pit[it.num] || 1; u.volume = 1;
+  u.onstart = () => { if (VOX.cur !== it) return; it.started = true; VOX.everOk = true; VOX.fails = 0; VOX.fx = true; radioFx(true, false, it.num === 'A'); };
   u.onend = u.onerror = ev => { if (VOX.cur !== it) return; VOX.cur = null;
     if (ev && ev.type === 'error' && ev.error !== 'interrupted' && ev.error !== 'canceled') { if (++VOX.fails >= 3 && !VOX.everOk) VOX.dead = true; }
     else if (it.started || performance.now() - it.t0 > 300) { VOX.everOk = true; VOX.fails = 0; }
     if (VOX.fx) { VOX.fx = false; radioFx(false); } voxPump(); };
   VOX.cur = it; it.t0 = now; it.u = u;   // 발화 객체 참조를 잡아 둠 (수거되면 끝 이벤트를 놓치는 브라우저가 있음)
-  try { speechSynthesis.resume(); speechSynthesis.speak(u); } catch (e) { VOX.cur = null; VOX.dead = true; }
+  try { speechSynthesis.resume(); speechSynthesis.speak(u); if (it.num === 'A') awacsTone(); } catch (e) { VOX.cur = null; VOX.dead = true; }
 }
 function voxFromMsg(text, color) { // 화면에 뜨는 메시지 중 윙맨의 말만 골라 음성으로
   let m = /^([23])번기: (.+)$/.exec(text);
@@ -2644,7 +2650,7 @@ const FORM = { // 편대장 기준 슬롯 (x 오른쪽, y 위, z 뒤, m)
   wall: [[0, 0, 0], [1400, 80, 100], [-2800, -60, 0], [-1400, 40, 100]],
   box: [[0, 0, 0], [1500, 100, 100], [0, 150, 4000], [1500, 250, 4100]]
 };
-function awacs(text) { showMsg(text, 3.2, '#8fd0ff'); }
+function awacs(text) { showMsg(text, 3.2, '#8fd0ff'); voxSay('A', text.replace(/^AWACS: /, ''), 1); }   // 화면 문구 + 음성
 function braa(e) { const b = Math.round(((Math.atan2(e.pos.x - player.pos.x, -(e.pos.z - player.pos.z)) / DEG) + 360) % 360); return '방위 ' + String(b).padStart(3, '0') + ', ' + (e.pos.distanceTo(player.pos) / 1000).toFixed(0) + 'km, 고도 ' + Math.round(e.pos.y / 100) * 100 + 'm'; }
 function spawnFlight(size) {
   const ang = rand(-1, 1), d = rand(16000, 19000), alt = rand(3000, 5200);
