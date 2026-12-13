@@ -278,5 +278,125 @@ window.FRIDGE_PHOTOS = [
   "credit": "SarKaLay စာကလေး",
   "license": "CC BY-SA 4.0",
   "source": "https://commons.wikimedia.org/wiki/File:Pan_dumplings.jpg"
+ },
+ {
+  "id": "juk",
+  "name": "죽",
+  "file": "juk.jpg",
+  "credit": "Satomi Abe",
+  "license": "CC BY-SA 2.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Korean_cuisine-Juk-01.jpg"
+ },
+ {
+  "id": "omurice",
+  "name": "오므라이스",
+  "file": "omurice.jpg",
+  "credit": "Kanesue",
+  "license": "CC BY 2.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Omurice_by_Taimeiken.jpg"
+ },
+ {
+  "id": "donkatsu",
+  "name": "돈가스",
+  "file": "donkatsu.jpg",
+  "credit": "Minseong Kim",
+  "license": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Tonkatsu_of_Kimukatsu.jpg"
+ },
+ {
+  "id": "godeungeo-gui",
+  "name": "고등어구이",
+  "file": "godeungeo-gui.jpg",
+  "credit": "Daniel Moskowitz",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Godeungeo-gui.jpg"
+ },
+ {
+  "id": "eomuk-bokkeum",
+  "name": "어묵볶음",
+  "file": "eomuk-bokkeum.jpg",
+  "credit": "Charles Haynes",
+  "license": "CC BY-SA 2.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Eomuk-bokkeum_1.jpg"
+ },
+ {
+  "id": "gamja-jorim",
+  "name": "감자조림",
+  "file": "gamja-jorim.jpg",
+  "credit": "P1898",
+  "license": "CC BY 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Gamja_jorim_Korean.jpg"
+ },
+ {
+  "id": "tomato-pasta",
+  "name": "토마토 파스타",
+  "file": "tomato-pasta.jpg",
+  "credit": "jeffreyw",
+  "license": "CC BY 2.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Spaghetti_and_meatballs_1.jpg"
+ },
+ {
+  "id": "french-toast",
+  "name": "프렌치토스트",
+  "file": "french-toast.jpg",
+  "credit": "Ocdp",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:French_toast_001.jpg"
+ },
+ {
+  "id": "scrambled-eggs",
+  "name": "스크램블드에그",
+  "file": "scrambled-eggs.jpg",
+  "credit": "Takeaway",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Scrambed_eggs.jpg"
+ },
+ {
+  "id": "fried-egg-toast",
+  "name": "계란 토스트",
+  "file": "fried-egg-toast.jpg",
+  "credit": "Daderot",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Fried_egg_on_minced_beef_on_sourdough_toast_-_Auckland,_New_Zealand.jpg"
+ },
+ {
+  "id": "sandwich",
+  "name": "샌드위치",
+  "file": "sandwich.jpg",
+  "credit": "Revital Salomon",
+  "license": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Sandwich_on_a_cutting_board.jpg"
+ },
+ {
+  "id": "steak",
+  "name": "스테이크",
+  "file": "steak.jpg",
+  "credit": "Brassluff",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Roast_steak_and_Rice_on_the_Plate.jpg"
+ },
+ {
+  "id": "vegetable-stir-fry",
+  "name": "채소볶음",
+  "file": "vegetable-stir-fry.jpg",
+  "credit": "CNEcija12345",
+  "license": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Stir_fried_mixed_vegetables.jpg"
+ },
+ {
+  "id": "miso-soup",
+  "name": "된장국",
+  "file": "miso-soup.jpg",
+  "credit": "Ocdp",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Miso_Soup_001.jpg"
+ },
+ {
+  "id": "fried-chicken",
+  "name": "치킨",
+  "file": "fried-chicken.jpg",
+  "credit": "Startandstar",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Korean_fried_chicken_240206.jpg"
  }
 ];
