@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>냉장고 요리사</title>
-<meta name="claude:search" content="냉장고에 있는 재료를 적거나 재료 사진을 올리면 아침, 점심, 저녁 끼니에 어울리는 요리 다섯 가지를 레시피와 참고 사진과 함께 추천해 주는 한국어 요리 추천 도구입니다. 재료를 꼬리표처럼 붙이고 끼니를 고른 뒤 추천을 받습니다. 분식집 차림표 같은 글씨와 냉장고 속 같은 서늘한 색을 씁니다. 냉장고 파먹기, 레시피 추천기라고도 부를 수 있습니다.">
+<meta name="claude:search" content="냉장고에 있는 재료를 적거나 재료 사진을 올리면 아침, 점심, 저녁 끼니에 어울리는 요리 열 가지를 레시피와 참고 사진과 함께 추천해 주는 한국어 요리 추천 도구입니다. 재료를 꼬리표처럼 붙이고 끼니를 고른 뒤 추천을 받습니다. 분식집 차림표 같은 글씨와 냉장고 속 같은 서늘한 색을 씁니다. 냉장고 파먹기, 레시피 추천기라고도 부를 수 있습니다.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Do+Hyeon&family=Gowun+Dodum&display=swap" rel="stylesheet">
 <style>
-/* 배치: 왼쪽(위)에는 냉장고 문에 붙인 메모 같은 입력판, 오른쪽(아래)에는 차림표 같은 요리 다섯 장. */
+/* 배치: 왼쪽(위)에는 냉장고 문에 붙인 메모 같은 입력판, 오른쪽(아래)에는 차림표 같은 요리 열 장. */
 :root {
   --bg: #e9f0f1;          /* 냉장고 안쪽의 서늘한 흰색 */
   --panel: #fbfdfd;
@@ -178,7 +178,7 @@ button { cursor: pointer; }
   <section class="desk" aria-label="재료와 끼니">
     <header class="brand">
       <h1>냉장고 <span>요리사</span></h1>
-      <p>있는 재료를 알려 주면 지금 끼니에 맞는 요리 다섯 가지와 만드는 법을 알려 드립니다.</p>
+      <p>있는 재료를 알려 주면 지금 끼니에 맞는 요리 열 가지와 만드는 법을 알려 드립니다.</p>
     </header>
 
     <div class="block">
@@ -209,7 +209,7 @@ button { cursor: pointer; }
     </div>
 
     <div>
-      <button class="go" id="go" type="button">요리 5가지 추천받기</button>
+      <button class="go" id="go" type="button">요리 10가지 추천받기</button>
       <p class="status" id="status" role="status"></p>
     </div>
   </section>
@@ -217,11 +217,11 @@ button { cursor: pointer; }
   <section class="board" aria-label="추천 요리">
     <div class="board-head">
       <h2 id="board-title" tabindex="-1">오늘의 추천</h2>
-      <button class="ghost" id="more" type="button" hidden>다른 요리 5가지 더 보기</button>
+      <button class="ghost" id="more" type="button" hidden>다른 요리 10가지 더 보기</button>
     </div>
     <div class="cards" id="cards">
       <div class="preview" id="preview">
-        <p>추천을 받으면 여기에 요리 다섯 가지가 나옵니다.</p>
+        <p>추천을 받으면 여기에 요리 열 가지가 나옵니다.</p>
         <ol>
           <li>완성된 모습을 가늠할 참고 사진</li>
           <li>조리 시간과 난이도, 가진 재료와 더 사야 할 재료</li>
@@ -521,7 +521,7 @@ button { cursor: pointer; }
     var meal = state.meal;
     var arrived = false;
     setBusy('recipes');
-    setStatus(L.MEALS[meal].label + ' 요리를 고르는 중입니다. 30~60초쯤 걸립니다…');
+    setStatus(L.MEALS[meal].label + ' 요리를 고르는 중입니다. 1~2분쯤 걸립니다…');
     renderBoard();
     try {
       var prompt = L.buildRecipePrompt({ ingredients: state.ingredients, meal: meal, exclude: exclude, photos: PHOTOS });
@@ -529,7 +529,7 @@ button { cursor: pointer; }
       var recipes;
       try { recipes = L.normalizeRecipes(answer, PHOTOS.map(function (p) { return p.id; })); }
       catch (err) { throw friendly('요리 ' + L.RECIPE_COUNT + '가지를 다 받지 못했습니다. 다시 눌러 주세요.'); }
-      setState({ recipes: recipes, recipesMeal: meal, seen: exclude.concat(recipes.map(function (r) { return r.name; })).slice(-30) });
+      setState({ recipes: recipes, recipesMeal: meal, seen: exclude.concat(recipes.map(function (r) { return r.name; })).slice(-60) });
       setStatus('요리 ' + L.RECIPE_COUNT + '가지가 나왔습니다.');
       arrived = true;
     } catch (err) {

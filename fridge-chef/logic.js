@@ -4,7 +4,7 @@
 
   var MAX_NAME = 20;
   var MAX_INGREDIENTS = 40;
-  var RECIPE_COUNT = 5;
+  var RECIPE_COUNT = 10;
   var MEALS = {
     breakfast: { label: '아침', guide: '아침 식사: 15분 안팎으로 빨리 만들 수 있고 속이 편한 가벼운 요리' },
     lunch: { label: '점심', guide: '점심 식사: 한 그릇으로 든든하고 30분 안에 만들 수 있는 요리' },
