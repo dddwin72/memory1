@@ -177,6 +177,7 @@ button { cursor: pointer; }
 .amounts { list-style: none; margin: 0; padding: 0; font-size: .94rem; }
 .amounts li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border-bottom: 1px dotted var(--line); }
 .amounts li span:last-child { color: var(--muted); text-align: right; }
+.amounts li span:last-child small { display: block; font-size: .78rem; line-height: 1.3; color: var(--leaf); font-variant-numeric: tabular-nums; }
 .steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 8px; }
 .steps li { counter-increment: step; display: grid; grid-template-columns: 26px 1fr; gap: 8px; }
 .steps li::before { content: counter(step); font-family: var(--display); color: var(--leaf); font-size: 1.15rem; line-height: 1.5; }
@@ -487,7 +488,9 @@ button { cursor: pointer; }
       detail.ingredients.forEach(function (item) {
         var li = el('li');
         li.appendChild(el('span', null, item.name));
-        li.appendChild(el('span', null, item.amount + (item.kcal ? ' · ' + item.kcal.toLocaleString('ko-KR') + 'kcal' : '')));
+        var amount = el('span', null, item.amount);
+        if (item.kcal) amount.appendChild(el('small', null, item.kcal.toLocaleString('ko-KR') + 'kcal'));
+        li.appendChild(amount);
         ul.appendChild(li);
       });
       box.appendChild(ul);
