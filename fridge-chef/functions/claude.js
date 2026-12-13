@@ -2,7 +2,7 @@
 /* Claude API 호출. 답은 JSON 텍스트로 받아 객체로 돌려준다. */
 const Anthropic = require('@anthropic-ai/sdk');
 
-const MODEL = 'claude-opus-5-5';
+const MODEL = 'claude-haiku-5-5';
 const MAX_TOKENS = 16000;
 const TIMEOUT_MS = 50000;   // Firebase Hosting이 60초에 요청을 끊으므로 그 안에 끝낸다
 
@@ -24,12 +24,10 @@ function createAsk(apiKey) {
       .concat([{ type: 'text', text: prompt }]);
     let response;
     try {
-      response = await client.beta.messages.create({
+      response = await client.messages.create({
         model: MODEL,
         max_tokens: MAX_TOKENS,
         output_config: { effort: 'low' },
-        betas: ['server-side-fallback-2026-07-01'],
-        fallbacks: 'default',
         messages: [{ role: 'user', content }],
       });
     } catch (err) {
