@@ -80,7 +80,9 @@ button { cursor: pointer; }
   background: var(--bg); border: 1px solid var(--line); border-radius: 6px 14px 14px 6px;
   border-left: 4px solid var(--leaf);
 }
-.tags button { border: 0; background: none; width: 28px; height: 28px; border-radius: 50%; color: var(--muted); line-height: 1; font-size: 1.1rem; }
+.tags li, .body h3, .steps li, .amounts li span, .chips span { overflow-wrap: anywhere; min-width: 0; }
+.tags li { max-width: 100%; }
+.tags button { flex: none; border: 0; background: none; width: 28px; height: 28px; border-radius: 50%; color: var(--muted); line-height: 1; font-size: 1.1rem; }
 .tags button:hover { background: var(--line); color: var(--ink); }
 .empty-tags { color: var(--muted); margin: 0; font-size: .92rem; }
 .note { margin: 0; font-size: .86rem; color: var(--muted); }
@@ -180,12 +182,12 @@ button { cursor: pointer; }
     </header>
 
     <div class="block">
-      <h2>냉장고 재료 <small id="count"></small></h2>
+      <h2>냉장고 재료 <small id="count" aria-live="polite"></small></h2>
       <form class="add" id="add-form">
         <input id="ingredient-input" type="text" autocomplete="off" maxlength="200" placeholder="예: 계란, 두부, 대파" aria-label="재료 이름">
         <button type="submit" id="add-button">넣기</button>
       </form>
-      <ul class="tags" id="tags" aria-live="polite"></ul>
+      <ul class="tags" id="tags"></ul>
       <p class="empty-tags" id="empty-tags" hidden>아직 재료가 없습니다. 이름을 적거나 사진을 올려 주세요.</p>
       <p class="note" id="example-note" hidden>예시 재료가 들어 있습니다. 지우고 내 냉장고 재료로 바꿔 주세요.</p>
       <label class="drop" id="drop">
@@ -214,7 +216,7 @@ button { cursor: pointer; }
 
   <section class="board" aria-label="추천 요리">
     <div class="board-head">
-      <h2 id="board-title">오늘의 추천</h2>
+      <h2 id="board-title" tabindex="-1">오늘의 추천</h2>
       <button class="ghost" id="more" type="button" hidden>다른 요리 3가지 더 보기</button>
     </div>
     <div class="cards" id="cards">
@@ -300,8 +302,11 @@ button { cursor: pointer; }
     return added.length;
   }
   function removeIngredient(name) {
+    var index = state.ingredients.indexOf(name);
     setState({ ingredients: state.ingredients.filter(function (n) { return n !== name; }), isExample: false });
     save(); renderTags();
+    var buttons = $('tags').querySelectorAll('button');
+    (buttons[Math.min(index, buttons.length - 1)] || $('ingredient-input')).focus();
   }
 
   /* ---------- Claude ---------- */
@@ -333,7 +338,10 @@ button { cursor: pointer; }
     var size = L.fitWithin(bitmap.width, bitmap.height, MAX_PHOTO_SIDE);
     var canvas = document.createElement('canvas');
     canvas.width = size.width; canvas.height = size.height;
-    canvas.getContext('2d').drawImage(bitmap, 0, 0, size.width, size.height);
+    var ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size.width, size.height);
+    ctx.drawImage(bitmap, 0, 0, size.width, size.height);
     if (bitmap.close) bitmap.close();
     return new Promise(function (resolve, reject) {
       canvas.toBlob(function (blob) { blob ? resolve(blob) : reject(new Error('encode')); }, 'image/jpeg', 0.85);
@@ -355,7 +363,7 @@ button { cursor: pointer; }
     $('photo-status').classList.toggle('error', !!isError);
   }
   async function readPhotos(fileList) {
-    if (busy) return;
+    if (busy) { setPhotoStatus('앞의 작업이 끝난 뒤에 다시 올려 주세요.'); return; }
     var files = Array.prototype.slice.call(fileList);
     var images = files.filter(function (f) { return f.type.indexOf('image/') === 0; });
     if (!images.length) { setPhotoStatus('사진 파일(JPG, PNG 등)만 올릴 수 있습니다.', true); return; }
@@ -405,6 +413,8 @@ button { cursor: pointer; }
       img.addEventListener('error', function () {
         shot.className = 'shot plain';
         img.replaceWith(plainName(recipe.name));
+        var credit = shot.parentNode && shot.parentNode.querySelector('.credit');
+        if (credit) credit.remove();
       });
       shot.appendChild(img);
     } else {
@@ -509,6 +519,7 @@ button { cursor: pointer; }
     if (!state.ingredients.length) { setStatus('재료를 하나 이상 넣어 주세요.', true); $('ingredient-input').focus(); return; }
     var exclude = keepSeen ? state.seen : [];
     var meal = state.meal;
+    var arrived = false;
     setBusy('recipes');
     setStatus(L.MEALS[meal].label + ' 요리를 고르는 중입니다. 20~40초쯤 걸립니다…');
     renderBoard();
@@ -519,13 +530,15 @@ button { cursor: pointer; }
       try { recipes = L.normalizeRecipes(answer, PHOTOS.map(function (p) { return p.id; })); }
       catch (err) { throw friendly('요리 3가지를 다 받지 못했습니다. 다시 눌러 주세요.'); }
       setState({ recipes: recipes, recipesMeal: meal, seen: exclude.concat(recipes.map(function (r) { return r.name; })).slice(-30) });
-      setStatus('');
+      setStatus('요리 3가지가 나왔습니다.');
+      arrived = true;
     } catch (err) {
       console.error('추천 실패', err);
       setStatus(explain(err), true);
     } finally {
       setBusy(false);
       renderBoard();
+      if (arrived) { $('board-title').focus({ preventScroll: true }); $('board-title').scrollIntoView({ block: 'start', behavior: 'smooth' }); }
     }
   }
 
@@ -547,7 +560,7 @@ button { cursor: pointer; }
   function start(restored) {
     var saved = loadSaved();
     if (restored && Array.isArray(restored.ingredients)) setState(restored);
-    else if (saved && saved.length) setState({ ingredients: saved });
+    else if (saved) setState({ ingredients: saved });
     else setState({ ingredients: EXAMPLE, isExample: true });
     if (MEAL_IDS.indexOf(state.meal) < 0) setState({ meal: 'dinner' });
     $('meal-' + state.meal).checked = true;
@@ -558,7 +571,8 @@ button { cursor: pointer; }
       var input = $('ingredient-input');
       if (!input.value.trim()) return;
       var added = addIngredients(input.value);
-      setStatus(added ? '' : (state.ingredients.length >= L.MAX_INGREDIENTS ? '재료는 ' + L.MAX_INGREDIENTS + '가지까지 넣을 수 있습니다.' : '이미 들어 있는 재료입니다.'), !added);
+      var typed = L.parseIngredients(input.value, []).length;
+      setStatus(added ? '' : !typed ? '재료 이름을 적어 주세요.' : (state.ingredients.length >= L.MAX_INGREDIENTS ? '재료는 ' + L.MAX_INGREDIENTS + '가지까지 넣을 수 있습니다.' : '이미 들어 있는 재료입니다.'), !added);
       input.value = '';
     });
     MEAL_IDS.forEach(function (id) {
