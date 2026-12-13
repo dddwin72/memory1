@@ -11,6 +11,14 @@
     dinner: { label: '저녁', guide: '저녁 식사: 밥과 함께 먹는 든든한 메인 요리나 찌개. 조리 시간이 조금 길어도 좋다' },
   };
   var DIFFICULTIES = ['쉬움', '보통', '어려움'];
+  var SERVINGS = [1, 2, 3, 4, 5, 6];
+  var DEFAULT_SERVINGS = 2;
+
+  /* 몇 인분인지: 1~6 의 정수만 받고, 없거나 이상하면 2인분 */
+  function normalizeServings(value) {
+    var n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+    return SERVINGS.indexOf(n) >= 0 ? n : DEFAULT_SERVINGS;
+  }
 
   function cleanName(value) {
     return typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').slice(0, MAX_NAME) : '';
@@ -83,7 +91,7 @@
       '',
       '규칙:',
       PANTRY_RULE,
-      '- 위 재료와 기본 양념만 쓴다. 분량은 2인분.',
+      '- 위 재료와 기본 양념만 쓴다. 분량은 ' + normalizeServings(opts.servings) + '인분. 재료마다 그 인분에 맞는 양을 g, 개, 큰술처럼 구체적으로 적는다.',
       '- 단계는 4~7개, 한 단계는 한두 문장, 불 세기와 시간을 적는다.',
       '',
       JSON_ONLY,
@@ -173,6 +181,9 @@
     defaultMeal: defaultMeal,
     buildMenuPrompt: buildMenuPrompt,
     buildRecipePrompt: buildRecipePrompt,
+    SERVINGS: SERVINGS,
+    DEFAULT_SERVINGS: DEFAULT_SERVINGS,
+    normalizeServings: normalizeServings,
     buildVisionPrompt: buildVisionPrompt,
     normalizeMenu: normalizeMenu,
     normalizeDetail: normalizeDetail,

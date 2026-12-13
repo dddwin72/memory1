@@ -54,6 +54,12 @@ function readImages(value) {
   return value;
 }
 
+function readServings(logic, value) {
+  if (value == null) return logic.DEFAULT_SERVINGS;
+  if (logic.SERVINGS.indexOf(value) < 0) throw badRequest('인분은 ' + logic.SERVINGS[0] + '~' + logic.SERVINGS[logic.SERVINGS.length - 1] + ' 사이로 골라 주세요.');
+  return value;
+}
+
 /* 요청 종류마다: 입력 확인 → 프롬프트 → 답 정리 */
 function planFor(body, logic, photos) {
   const photoIds = photos.map((p) => p.id);
@@ -72,6 +78,7 @@ function planFor(body, logic, photos) {
       dish: readDish(body.dish),
       ingredients: readIngredients(logic, body.ingredients),
       meal: readMeal(logic, body.meal),
+      servings: readServings(logic, body.servings),
     });
     return { prompt, images: [], finish: (answer) => logic.normalizeDetail(answer) };
   }

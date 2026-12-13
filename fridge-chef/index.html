@@ -112,6 +112,19 @@ button { cursor: pointer; }
 .meals input:checked + span i { color: var(--yolk-ink); }
 .meals input:focus-visible + span { outline: 3px solid var(--ink); outline-offset: 2px; }
 
+.servings { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+.servings label { position: relative; }
+.servings input { position: absolute; opacity: 0; inset: 0; }
+.servings span {
+  display: grid; justify-items: center; padding: 8px 2px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--bg); cursor: pointer; font-size: .78rem; color: var(--muted);
+}
+.servings b { font-family: var(--display); font-weight: 400; font-size: 1.3rem; line-height: 1.1; color: var(--ink); }
+.servings input:checked + span { background: var(--yolk); border-color: var(--yolk); color: var(--yolk-ink); }
+.servings input:checked + span b { color: var(--yolk-ink); }
+.servings input:focus-visible + span { outline: 3px solid var(--ink); outline-offset: 2px; }
+.servings-note { margin: 8px 0 0; font-size: .8rem; color: var(--muted); }
+
 .go {
   width: 100%; padding: 14px 16px; border: 0; border-radius: 12px; background: var(--leaf); color: var(--leaf-ink);
   font-family: var(--display); font-size: 1.35rem; box-shadow: var(--shadow);
@@ -213,6 +226,12 @@ button { cursor: pointer; }
       </div>
     </div>
 
+    <div class="block">
+      <h2>몇 명이 먹나요</h2>
+      <div class="servings" id="servings" role="radiogroup" aria-label="인분"></div>
+      <p class="servings-note">고르지 않으면 2인분으로 재료 양을 적어 드립니다.</p>
+    </div>
+
     <div>
       <button class="go" id="go" type="button">요리 10가지 추천받기</button>
       <p class="status" id="status" role="status"></p>
@@ -264,7 +283,7 @@ button { cursor: pointer; }
     return node;
   };
 
-  var state = { ingredients: [], isExample: false, meal: L.defaultMeal(new Date().getHours()), recipes: [], recipesMeal: null, seen: [] };
+  var state = { ingredients: [], isExample: false, meal: L.defaultMeal(new Date().getHours()), servings: L.DEFAULT_SERVINGS, recipes: [], recipesMeal: null, seen: [] };
   var busy = false;        /* false | 'photos' | 'recipes' | 'detail' */
   var loadingDish = null;
   var detailError = null;
@@ -491,21 +510,21 @@ button { cursor: pointer; }
     var facts = el('div', 'facts');
     if (recipe.minutes) facts.appendChild(el('span', null, '약 ' + recipe.minutes + '분'));
     facts.appendChild(el('span', null, '난이도 ' + recipe.difficulty));
-    facts.appendChild(el('span', null, '2인분'));
+    facts.appendChild(el('span', null, (recipe.detail ? recipe.detail.servings : state.servings) + '인분'));
     body.appendChild(facts);
 
     if (recipe.have.length) body.appendChild(chipRow('have', '있는 재료', recipe.have));
     body.appendChild(recipe.missing.length ? chipRow('buy', '더 필요한 재료', recipe.missing) : el('p', 'note', '더 살 재료 없이 만들 수 있습니다.'));
 
     if (recipe.detail) appendDetail(body, recipe.detail);
-    else body.appendChild(recipeButton(recipe, index));
+    if (!recipe.detail || recipe.detail.servings !== state.servings) body.appendChild(recipeButton(recipe, index));
     card.appendChild(body);
     return card;
   }
   function appendDetail(body, detail) {
     if (detail.ingredients.length) {
       var box = el('div');
-      box.appendChild(el('h4', null, '분량'));
+      box.appendChild(el('h4', null, '분량 · ' + detail.servings + '인분'));
       var ul = el('ul', 'amounts');
       detail.ingredients.forEach(function (item) {
         var li = el('li');
@@ -527,10 +546,11 @@ button { cursor: pointer; }
   function recipeButton(recipe, index) {
     var wrap = el('div', 'open');
     var loading = busy === 'detail' && loadingDish === index;
-    var button = el('button', 'ghost', loading ? '레시피 쓰는 중… 20초쯤 걸립니다' : '레시피 보기');
+    var label = recipe.detail ? state.servings + '인분으로 다시 받기' : '레시피 보기';
+    var button = el('button', 'ghost', loading ? '레시피 쓰는 중… 20초쯤 걸립니다' : label);
     button.type = 'button';
     button.disabled = !!busy;
-    button.setAttribute('aria-label', recipe.name + ' 레시피 보기');
+    button.setAttribute('aria-label', recipe.name + ' ' + label);
     button.addEventListener('click', function () { openRecipe(index); });
     wrap.appendChild(button);
     if (detailError && detailError.index === index) {
@@ -542,7 +562,8 @@ button { cursor: pointer; }
   }
   async function openRecipe(index) {
     var dish = state.recipes[index];
-    if (busy || !dish || dish.detail) return;
+    var servings = state.servings;
+    if (busy || !dish || (dish.detail && dish.detail.servings === servings)) return;
     detailError = null;
     loadingDish = index;
     setBusy('detail');
@@ -550,11 +571,12 @@ button { cursor: pointer; }
     try {
       var answer = await ask('recipe', {
         dish: { name: dish.name, summary: dish.summary, missing: dish.missing },
-        ingredients: state.ingredients, meal: state.recipesMeal || state.meal
+        ingredients: state.ingredients, meal: state.recipesMeal || state.meal, servings: servings
       });
       var detail;
       try { detail = L.normalizeDetail(answer); }
       catch (err) { throw friendly('레시피를 다 받지 못했습니다. 다시 눌러 주세요.'); }
+      detail = Object.assign({}, detail, { servings: servings });
       setState({ recipes: state.recipes.map(function (r, i) { return i === index ? Object.assign({}, r, { detail: detail }) : r; }) });
     } catch (err) {
       console.error('레시피 받기 실패', err);
@@ -645,6 +667,22 @@ button { cursor: pointer; }
       list.appendChild(li);
     });
   }
+  function renderServings() {
+    var box = $('servings');
+    if (L.SERVINGS.indexOf(state.servings) < 0) setState({ servings: L.DEFAULT_SERVINGS });
+    box.replaceChildren.apply(box, L.SERVINGS.map(function (n) {
+      var label = el('label');
+      var input = el('input');
+      input.type = 'radio'; input.name = 'servings'; input.id = 'servings-' + n; input.value = String(n);
+      input.checked = n === state.servings;
+      input.addEventListener('change', function () { setState({ servings: n }); renderBoard(); });
+      var face = el('span');
+      face.appendChild(el('b', null, String(n)));
+      face.appendChild(document.createTextNode('인분'));
+      label.appendChild(input); label.appendChild(face);
+      return label;
+    }));
+  }
   function start(restored) {
     var saved = loadSaved();
     if (restored && Array.isArray(restored.ingredients)) setState(restored);
@@ -663,6 +701,7 @@ button { cursor: pointer; }
       setStatus(added ? '' : !typed ? '재료 이름을 적어 주세요.' : (state.ingredients.length >= L.MAX_INGREDIENTS ? '재료는 ' + L.MAX_INGREDIENTS + '가지까지 넣을 수 있습니다.' : '이미 들어 있는 재료입니다.'), !added);
       input.value = '';
     });
+    renderServings();
     MEAL_IDS.forEach(function (id) {
       $('meal-' + id).addEventListener('change', function () { setState({ meal: id }); });
     });

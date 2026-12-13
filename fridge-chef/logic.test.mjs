@@ -88,3 +88,19 @@ test('fitWithin scales down keeping the ratio and never scales up', () => {
   assert.deepEqual(L.fitWithin(600, 1200, 1280), { width: 600, height: 1200 });
   assert.deepEqual(L.fitWithin(1000, 4000, 1280), { width: 320, height: 1280 });
 });
+test('buildRecipePrompt sizes the amounts for 2 servings when none is given', () => {
+  const p = L.buildRecipePrompt({ dish: dish(), ingredients: ['김치'], meal: 'dinner' });
+  assert.match(p, /2인분/);
+  assert.equal(L.DEFAULT_SERVINGS, 2);
+});
+test('buildRecipePrompt sizes the amounts for the chosen servings', () => {
+  const p = L.buildRecipePrompt({ dish: dish(), ingredients: ['김치'], meal: 'dinner', servings: 4 });
+  assert.match(p, /4인분/);
+  assert.doesNotMatch(p, /2인분/);
+});
+test('normalizeServings keeps 1 to 6 and falls back to 2 for anything else', () => {
+  assert.deepEqual(L.SERVINGS, [1, 2, 3, 4, 5, 6]);
+  assert.equal(L.normalizeServings(3), 3);
+  assert.equal(L.normalizeServings('4'), 4);
+  for (const bad of [undefined, null, 0, 7, 2.5, 'two', -1]) assert.equal(L.normalizeServings(bad), 2, String(bad));
+});

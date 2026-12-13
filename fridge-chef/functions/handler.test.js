@@ -50,6 +50,15 @@ test('recipe returns the normalized detail for the chosen dish', async () => {
   assert.deepEqual(r.body.data.steps, ['푼다', '굽는다']);
   assert.ok(calls[0].prompt.includes('계란말이') && calls[0].prompt.includes('당근'));
 });
+test('recipe uses 2 servings when none is sent and the chosen servings otherwise', async () => {
+  const answer = { ingredients: [{ name: '계란', amount: '4개' }], steps: ['굽는다'], tip: '' };
+  const { handler, calls } = make(answer);
+  const base = { kind: 'recipe', dish: { name: '계란말이' }, ingredients: ['계란'], meal: 'dinner' };
+  assert.equal((await call(handler, base)).status, 200);
+  assert.equal((await call(handler, Object.assign({ servings: 4 }, base))).status, 200);
+  assert.match(calls[0].prompt, /2인분/);
+  assert.match(calls[1].prompt, /4인분/);
+});
 test('vision passes up to three JPEGs and returns ingredient names', async () => {
   const { handler, calls } = make({ ingredients: ['계란', '계란', '대파'] });
   const r = await call(handler, { kind: 'vision', images: [JPEG, JPEG] });
@@ -67,6 +76,9 @@ test('bad input is rejected with 400 before Claude is called', async () => {
     { kind: 'menu', ingredients: ['계란'], meal: 'lunch', exclude: 'x' },
     { kind: 'recipe', dish: { name: '' }, ingredients: ['계란'], meal: 'lunch' },
     { kind: 'recipe', dish: 'x', ingredients: ['계란'], meal: 'lunch' },
+    { kind: 'recipe', dish: { name: '계란말이' }, ingredients: ['계란'], meal: 'lunch', servings: 0 },
+    { kind: 'recipe', dish: { name: '계란말이' }, ingredients: ['계란'], meal: 'lunch', servings: 50 },
+    { kind: 'recipe', dish: { name: '계란말이' }, ingredients: ['계란'], meal: 'lunch', servings: '많이' },
     { kind: 'vision', images: [] },
     { kind: 'vision', images: [JPEG, JPEG, JPEG, JPEG] },
     { kind: 'vision', images: ['not base64 !!'] },
