@@ -4,6 +4,7 @@
 
   var MAX_NAME = 20;
   var MAX_INGREDIENTS = 40;
+  var RECIPE_COUNT = 5;
   var MEALS = {
     breakfast: { label: '아침', guide: '아침 식사: 15분 안팎으로 빨리 만들 수 있고 속이 편한 가벼운 요리' },
     lunch: { label: '점심', guide: '점심 식사: 한 그릇으로 든든하고 30분 안에 만들 수 있는 요리' },
@@ -42,7 +43,7 @@
     if (!opts.ingredients.length) throw new Error('재료를 하나 이상 넣어 주세요.');
     var photoLines = opts.photos.map(function (p) { return p.id + ' = ' + p.name; }).join('\n');
     return [
-      '당신은 한국 가정식에 밝은 요리사입니다. 냉장고 재료로 만들 요리를 정확히 3가지 추천하세요.',
+      '당신은 한국 가정식에 밝은 요리사입니다. 냉장고 재료로 만들 요리를 정확히 ' + RECIPE_COUNT + '가지 추천하세요.',
       '',
       '냉장고 재료: ' + opts.ingredients.join(', '),
       '끼니: ' + meal.guide,
@@ -51,7 +52,7 @@
       '규칙:',
       '- 소금, 설탕, 간장, 식용유, 참기름, 후추, 고춧가루, 다진 마늘, 물 같은 기본 양념은 집에 있다고 본다.',
       '- 냉장고 재료를 최대한 쓰고, 추가로 사야 하는 재료는 요리마다 2개 이하로 한다.',
-      '- 3가지는 조리법이나 맛이 서로 겹치지 않게 한다. 한식을 우선한다.',
+      '- ' + RECIPE_COUNT + '가지는 조리법이나 맛이 서로 겹치지 않게 한다. 한식을 우선한다.',
       '- 분량은 2인분. 단계는 4~7개, 한 단계는 한두 문장, 불 세기와 시간을 적는다.',
       '- 재료 목록에 음식이 아닌 것이 섞여 있으면 무시한다.',
       '',
@@ -116,8 +117,8 @@
   function normalizeRecipes(value, photoIds) {
     var list = Array.isArray(value) ? value : value && value.recipes;
     if (!Array.isArray(list)) throw new Error('요리 추천을 읽지 못했습니다.');
-    var recipes = list.map(function (r) { return normalizeRecipe(r, photoIds); }).filter(Boolean).slice(0, 3);
-    if (recipes.length < 3) throw new Error('요리 3가지를 다 받지 못했습니다.');
+    var recipes = list.map(function (r) { return normalizeRecipe(r, photoIds); }).filter(Boolean).slice(0, RECIPE_COUNT);
+    if (recipes.length < RECIPE_COUNT) throw new Error('요리 ' + RECIPE_COUNT + '가지를 다 받지 못했습니다.');
     return recipes;
   }
 
@@ -135,6 +136,7 @@
   var api = {
     MEALS: MEALS,
     MAX_INGREDIENTS: MAX_INGREDIENTS,
+    RECIPE_COUNT: RECIPE_COUNT,
     parseIngredients: parseIngredients,
     defaultMeal: defaultMeal,
     buildRecipePrompt: buildRecipePrompt,
