@@ -89,6 +89,13 @@ function planFor(body, logic, photos) {
       finish: (answer) => ({ ingredients: logic.normalizeIngredientList(answer) }),
     };
   }
+  if (body.kind === 'plate') {
+    return {
+      prompt: logic.buildPlatePrompt(),
+      images: readImages(body.images),
+      finish: (answer) => logic.normalizePlate(answer),
+    };
+  }
   throw badRequest('알 수 없는 요청입니다.');
 }
 

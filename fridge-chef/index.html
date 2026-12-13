@@ -194,9 +194,14 @@ button { cursor: pointer; }
 .foot ul { margin: 8px 0 0; padding-left: 1.2em; columns: 2 260px; overflow-wrap: anywhere; }
 .foot a { color: inherit; }
 </style>
+<link rel="stylesheet" href="kcal.css">
 </head>
 <body>
-<div class="page">
+<nav class="tabs" aria-label="화면">
+  <a id="tab-fridge" href="#" aria-current="page">냉장고 요리</a>
+  <a id="tab-kcal" href="#kcal">사진 칼로리</a>
+</nav>
+<div class="page" id="fridge-page">
   <section class="desk" aria-label="재료와 끼니">
     <header class="brand">
       <h1>냉장고 <span>요리사</span></h1>
@@ -253,7 +258,7 @@ button { cursor: pointer; }
         <ol>
           <li>완성된 모습을 가늠할 참고 사진</li>
           <li>조리 시간과 난이도, 가진 재료와 더 사야 할 재료</li>
-          <li>만들 요리의 레시피 보기를 누르면 2인분 분량과 조리법</li>
+          <li>만들 요리의 레시피 보기를 누르면 고른 인분의 분량, 열량과 조리법</li>
         </ol>
         <p>소금, 간장, 식용유 같은 기본 양념은 집에 있다고 보고 추천합니다.</p>
       </div>
@@ -265,8 +270,28 @@ button { cursor: pointer; }
   </section>
 </div>
 
+<main class="kcal-page" id="kcal-page" hidden>
+  <header class="brand">
+    <h1>사진 <span>칼로리</span></h1>
+    <p>다 만든 요리나 차린 밥상을 찍어 올리면 음식마다 양과 열량을 짐작해 합계를 알려 드립니다.</p>
+  </header>
+  <div class="block">
+    <h2>요리 사진 올리기</h2>
+    <label class="drop" id="kcal-drop">
+      <input id="kcal-input" type="file" accept="image/*">
+      <strong>사진 고르기 또는 끌어다 놓기</strong>
+      <span>위에서 내려다보고 음식이 모두 보이게 찍으면 더 정확합니다.</span>
+    </label>
+    <img class="kcal-shot" id="kcal-shot" alt="올린 요리 사진" hidden>
+    <p class="status" id="kcal-status" role="status"></p>
+  </div>
+  <section class="block kcal-result" id="kcal-result" aria-label="열량 계산 결과" hidden></section>
+</main>
+
 <script src="logic.js"></script>
 <script src="photos.js"></script>
+<script src="client.js"></script>
+<script src="kcal.js"></script>
 <script>
 (function () {
   'use strict';
@@ -276,8 +301,9 @@ button { cursor: pointer; }
   var EXAMPLE = ['계란', '두부', '대파', '김치', '양파'];
   var STORE_KEY = 'fridge-chef:v1';
   var MAX_PHOTOS = 3;
-  var MAX_PHOTO_SIDE = 1280;
   var MEAL_IDS = Object.keys(L.MEALS);
+  var C = window.FridgeClient;
+  var ask = C.ask, explain = C.explain, friendly = C.friendly, shrink = C.shrink;
 
   var $ = function (id) { return document.getElementById(id); };
   var el = function (tag, cls, text) {
@@ -291,7 +317,6 @@ button { cursor: pointer; }
   var busy = false;        /* false | 'photos' | 'recipes' | 'detail' */
   var loadingDish = null;
   var detailError = null;
-  var samplePromise = null;
 
   /* ---------- 저장 ---------- */
   function loadSaved() {
@@ -339,81 +364,7 @@ button { cursor: pointer; }
     (buttons[Math.min(index, buttons.length - 1)] || $('ingredient-input')).focus();
   }
 
-  /* ---------- Claude ---------- */
-  function getSample() {
-    if (!samplePromise) {
-      samplePromise = window.claude && window.claude.use ? window.claude.use('sample') : Promise.resolve(null);
-    }
-    return samplePromise;
-  }
-  function explain(err) {
-    var code = err && err.code;
-    if (code === 'no_sample') return 'Claude에 연결되지 않았습니다. claude.ai에 로그인한 상태로 이 페이지를 열어 주세요.';
-    if (code === 'not_granted') return 'Claude 사용을 허용하지 않아 추천할 수 없습니다. 다시 눌러 허용해 주세요.';
-    if (code === 'rate_limited') return '요청이 많아 잠시 쉬어야 합니다. 1~2분 뒤에 다시 눌러 주세요.';
-    if (code === 'aborted') return '취소했습니다.';
-    if (code === 'offline') return '서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';
-    if (code === 'server_message') return err.message;
-    if (err && err.friendly) return err.message;
-    return '답을 받는 중에 문제가 생겼습니다. 다시 눌러 주세요.';
-  }
-  function friendly(message) { var e = new Error(message); e.friendly = true; return e; }
-  /* claude.ai 아티팩트 안에서는 window.claude 로, 일반 웹사이트에서는 우리 서버(/api/ask)로 묻는다. */
-  var IS_ARTIFACT = !!(window.claude && window.claude.use);
-  var API_URL = '/api/ask';
-  var PROMPTS = {
-    menu: function (input) { return L.buildMenuPrompt(Object.assign({}, input, { photos: PHOTOS })); },
-    recipe: function (input) { return L.buildRecipePrompt(input); },
-    vision: function () { return L.buildVisionPrompt(); }
-  };
-  function toBase64(blob) {
-    return new Promise(function (resolve, reject) {
-      var reader = new FileReader();
-      reader.onload = function () { resolve(String(reader.result).split(',')[1] || ''); };
-      reader.onerror = function () { reject(reader.error); };
-      reader.readAsDataURL(blob);
-    });
-  }
-  async function askServer(kind, input, blobs) {
-    var body = Object.assign({ kind: kind }, input);
-    if (blobs) body.images = await Promise.all(blobs.map(toBase64));
-    var response, reply;
-    try {
-      response = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      reply = await response.json();
-    } catch (err) { throw Object.assign(new Error('offline'), { code: 'offline' }); }
-    if (reply && reply.ok) return reply.data;
-    var error = (reply && reply.error) || {};
-    if (error.code === 'rate_limited') throw Object.assign(new Error('rate limited'), { code: 'rate_limited' });
-    if (error.code === 'bad_request' || error.code === 'refused') throw Object.assign(new Error(String(error.message || '')), { code: 'server_message' });
-    throw new Error('server ' + response.status);
-  }
-  async function ask(kind, input, blobs) {
-    if (!IS_ARTIFACT) return askServer(kind, input, blobs);
-    var sample = await getSample();
-    if (!sample) throw Object.assign(new Error('no sample'), { code: 'no_sample' });
-    if (blobs) {
-      var limits = await sample.limits();
-      if (!limits || !limits.images) throw friendly('지금은 사진을 읽을 수 없습니다. 재료 이름을 직접 적어 주세요.');
-    }
-    return sample.json(PROMPTS[kind](input), blobs ? { cache: false, images: blobs } : { cache: false, modelTier: 'default' });
-  }
-
-  /* ---------- 사진에서 재료 읽기 ---------- */
-  async function shrink(file) {
-    var bitmap = await createImageBitmap(file);
-    var size = L.fitWithin(bitmap.width, bitmap.height, MAX_PHOTO_SIDE);
-    var canvas = document.createElement('canvas');
-    canvas.width = size.width; canvas.height = size.height;
-    var ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, size.width, size.height);
-    ctx.drawImage(bitmap, 0, 0, size.width, size.height);
-    if (bitmap.close) bitmap.close();
-    return new Promise(function (resolve, reject) {
-      canvas.toBlob(function (blob) { blob ? resolve(blob) : reject(new Error('encode')); }, 'image/jpeg', 0.85);
-    });
-  }
+  /* Claude 호출과 사진 줄이기는 client.js 에 있다. */
   function showThumbs(blobs) {
     var box = $('thumbs');
     Array.prototype.forEach.call(box.querySelectorAll('img'), function (img) { URL.revokeObjectURL(img.src); });
@@ -444,7 +395,7 @@ button { cursor: pointer; }
         catch (err) { throw friendly('이 사진은 열 수 없습니다. JPG나 PNG로 다시 올려 주세요.'); }
       }
       showThumbs(blobs);
-      var answer = await ask('vision', {}, blobs);
+      var answer = await ask('vision', {}, blobs, '지금은 사진을 읽을 수 없습니다. 재료 이름을 직접 적어 주세요.');
       var found = L.normalizeIngredientList(answer);
       if (!found.length) { setPhotoStatus('사진에서 재료를 찾지 못했습니다. 더 밝고 가까이 찍은 사진으로 다시 올려 주세요.', true); return; }
       var added = addIngredients(found.join(','));
@@ -732,7 +683,7 @@ button { cursor: pointer; }
     $('go').addEventListener('click', function () { recommend(false); });
     $('more').addEventListener('click', function () { recommend(true); });
 
-    if (IS_ARTIFACT) getSample().then(function (sample) {
+    if (C.isArtifact) C.getSample().then(function (sample) {
       if (!sample) setStatus('Claude에 연결되지 않았습니다. claude.ai에 로그인한 상태로 열면 추천을 받을 수 있습니다.', true);
     });
   }

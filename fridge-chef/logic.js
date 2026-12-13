@@ -146,6 +146,29 @@
     }).filter(function (item) { return item && item.name; });
   }
 
+  /* 완성된 요리 사진: 보이는 음식마다 양과 열량을 추정해 받는다. */
+  function buildPlatePrompt() {
+    return [
+      '첨부한 사진은 완성된 요리나 한 끼 상차림입니다. 사진에 보이는 음식의 열량을 추정하세요.',
+      '- 보이는 음식마다 한국어 이름, 사진 속 대략의 양(예: 1공기, 반 그릇, 3조각), 그 양의 열량(kcal 정수)을 적는다.',
+      '- 사진에 보이는 양만 계산한다. 반찬도 각각 적는다. 최대 12개.',
+      '- note에는 추정에 영향을 준 점을 한 문장으로 적는다(예: 소스 양을 알 수 없어 보통으로 계산).',
+      '- 음식이 보이지 않으면 foods는 빈 배열.',
+      JSON_ONLY,
+      '{"foods":[{"name":"음식","amount":"양","kcal":300}],"note":"한 문장"}',
+    ].join('\n');
+  }
+
+  function normalizePlate(value) {
+    var foods = value && typeof value === 'object' ? normalizeAmounts(value.foods).slice(0, 12) : [];
+    var known = foods.filter(function (f) { return f.kcal != null; });
+    return {
+      foods: foods,
+      total: known.length ? known.reduce(function (sum, f) { return sum + f.kcal; }, 0) : null,
+      note: foods.length && typeof value.note === 'string' ? value.note.trim() : '',
+    };
+  }
+
   function normalizeDish(raw, photoIds) {
     if (!raw || typeof raw !== 'object') return null;
     var name = typeof raw.name === 'string' ? raw.name.trim() : '';
@@ -205,6 +228,8 @@
     DEFAULT_SERVINGS: DEFAULT_SERVINGS,
     normalizeServings: normalizeServings,
     calories: calories,
+    buildPlatePrompt: buildPlatePrompt,
+    normalizePlate: normalizePlate,
     buildVisionPrompt: buildVisionPrompt,
     normalizeMenu: normalizeMenu,
     normalizeDetail: normalizeDetail,

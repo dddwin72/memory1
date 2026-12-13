@@ -66,6 +66,15 @@ test('vision passes up to three JPEGs and returns ingredient names', async () =>
   assert.deepEqual(r.body.data.ingredients, ['계란', '대파']);
   assert.equal(calls[0].images.length, 2);
 });
+test('plate reads one food photo and returns foods with a kcal total', async () => {
+  const { handler, calls } = make({ foods: [{ name: '비빔밥', amount: '1그릇', kcal: 600 }, { name: '된장국', amount: '1그릇', kcal: 80 }] });
+  const r = await call(handler, { kind: 'plate', images: [JPEG] });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.data.total, 680);
+  assert.equal(r.body.data.foods.length, 2);
+  assert.equal(calls[0].images.length, 1);
+  assert.match(calls[0].prompt, /"foods"/);
+});
 test('bad input is rejected with 400 before Claude is called', async () => {
   const { handler, calls } = make(menuAnswer);
   const bad = [
@@ -80,6 +89,8 @@ test('bad input is rejected with 400 before Claude is called', async () => {
     { kind: 'recipe', dish: { name: '계란말이' }, ingredients: ['계란'], meal: 'lunch', servings: 50 },
     { kind: 'recipe', dish: { name: '계란말이' }, ingredients: ['계란'], meal: 'lunch', servings: '많이' },
     { kind: 'vision', images: [] },
+    { kind: 'plate', images: [] },
+    { kind: 'plate', images: [JPEG, JPEG, JPEG, JPEG] },
     { kind: 'vision', images: [JPEG, JPEG, JPEG, JPEG] },
     { kind: 'vision', images: ['not base64 !!'] },
     { kind: 'vision', images: [Buffer.from('GIF89a').toString('base64')] },

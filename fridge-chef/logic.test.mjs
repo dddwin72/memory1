@@ -125,3 +125,21 @@ test('calories adds up ingredient kcal and divides by servings', () => {
   assert.deepEqual(L.calories(d, 3), { total: 750, perServing: 250 });
   assert.equal(L.calories(L.normalizeDetail({ ingredients: [{ name: '물', amount: '1컵' }], steps: ['끓인다'] }), 2), null);
 });
+test('buildPlatePrompt asks for each food in the photo with its amount and kcal', () => {
+  const p = L.buildPlatePrompt();
+  assert.match(p, /"foods"/);
+  assert.match(p, /"kcal"/);
+});
+test('normalizePlate keeps named foods, sums known kcal and keeps a short note', () => {
+  const r = L.normalizePlate({ foods: [
+    { name: '김치찌개', amount: '1그릇', kcal: 250 }, { name: '쌀밥', amount: '1공기', kcal: '300kcal' },
+    { name: '깍두기', amount: '약간' }, { name: '', kcal: 50 }, '김',
+  ], note: ' 국물은 빼고 계산 ' });
+  assert.deepEqual(r.foods.map((f) => f.name), ['김치찌개', '쌀밥', '깍두기', '김']);
+  assert.equal(r.total, 550);
+  assert.equal(r.note, '국물은 빼고 계산');
+});
+test('normalizePlate gives an empty result for a photo without food', () => {
+  assert.deepEqual(L.normalizePlate({ foods: [] }), { foods: [], total: null, note: '' });
+  assert.deepEqual(L.normalizePlate('음식이 아닙니다'), { foods: [], total: null, note: '' });
+});
