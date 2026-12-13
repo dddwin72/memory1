@@ -70,7 +70,7 @@ test('buildRecipePrompt names the chosen dish, the fridge ingredients and the me
 });
 test('normalizeDetail repairs amounts and steps, and throws without steps', () => {
   const d = L.normalizeDetail({ ingredients: ['소금 약간', { name: '물', amount: 2 }, { amount: '1' }], steps: ['1. 썬다', '', 3, '2) 볶는다'], tip: 5 });
-  assert.deepEqual(d.ingredients, [{ name: '소금 약간', amount: '' }, { name: '물', amount: '2' }]);
+  assert.deepEqual(d.ingredients, [{ name: '소금 약간', amount: '', kcal: null }, { name: '물', amount: '2', kcal: null }]);
   assert.deepEqual(d.steps, ['썬다', '볶는다']);
   assert.equal(d.tip, '');
   assert.throws(() => L.normalizeDetail({ steps: [] }));
@@ -103,4 +103,25 @@ test('normalizeServings keeps 1 to 6 and falls back to 2 for anything else', () 
   assert.equal(L.normalizeServings(3), 3);
   assert.equal(L.normalizeServings('4'), 4);
   for (const bad of [undefined, null, 0, 7, 2.5, 'two', -1]) assert.equal(L.normalizeServings(bad), 2, String(bad));
+});
+test('menu prompt asks for kcal per serving and normalizeMenu keeps a sane number', () => {
+  const p = L.buildMenuPrompt({ ingredients: ['계란'], meal: 'lunch', exclude: [], photos: [] });
+  assert.match(p, /"kcal"/);
+  const r = L.normalizeMenu([dish({ kcal: 450 }), dish({ kcal: '320kcal' }), dish({ kcal: -5 }), dish({ kcal: 99999 }), ...Array(6).fill(dish())], []);
+  assert.deepEqual(r.slice(0, 5).map((d) => d.kcal), [450, 320, null, null, null]);
+});
+test('recipe prompt asks for kcal per ingredient of the whole recipe', () => {
+  const p = L.buildRecipePrompt({ dish: dish(), ingredients: ['김치'], meal: 'dinner', servings: 3 });
+  assert.match(p, /"kcal"/);
+  assert.match(p, /3인분 전체/);
+});
+test('calories adds up ingredient kcal and divides by servings', () => {
+  const d = L.normalizeDetail({ ingredients: [
+    { name: '밥', amount: '2공기', kcal: 600 }, { name: '계란', amount: '2개', kcal: '150' },
+    { name: '소금', amount: '약간', kcal: 0 }, { name: '물', amount: '1컵' }, { name: '이상', amount: '1', kcal: -3 },
+  ], steps: ['볶는다'] });
+  assert.deepEqual(d.ingredients.map((i) => i.kcal), [600, 150, 0, null, null]);
+  assert.deepEqual(L.calories(d, 2), { total: 750, perServing: 375 });
+  assert.deepEqual(L.calories(d, 3), { total: 750, perServing: 250 });
+  assert.equal(L.calories(L.normalizeDetail({ ingredients: [{ name: '물', amount: '1컵' }], steps: ['끓인다'] }), 2), null);
 });

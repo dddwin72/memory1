@@ -123,6 +123,10 @@ button { cursor: pointer; }
 .servings input:checked + span { background: var(--yolk); border-color: var(--yolk); color: var(--yolk-ink); }
 .servings input:checked + span b { color: var(--yolk-ink); }
 .servings input:focus-visible + span { outline: 3px solid var(--ink); outline-offset: 2px; }
+.facts .kcal { color: var(--leaf); font-weight: 600; }
+.kcal-sum { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); font-size: .88rem; }
+.kcal-sum b { font-size: 1rem; }
+.kcal-sum small { display: block; margin-top: 4px; font-size: .74rem; color: var(--muted); }
 .servings-note { margin: 8px 0 0; font-size: .8rem; color: var(--muted); }
 
 .go {
@@ -511,6 +515,9 @@ button { cursor: pointer; }
     if (recipe.minutes) facts.appendChild(el('span', null, '약 ' + recipe.minutes + '분'));
     facts.appendChild(el('span', null, '난이도 ' + recipe.difficulty));
     facts.appendChild(el('span', null, (recipe.detail ? recipe.detail.servings : state.servings) + '인분'));
+    var kcal = recipe.detail ? L.calories(recipe.detail, recipe.detail.servings) : null;
+    var perServing = kcal ? kcal.perServing : recipe.kcal;
+    if (perServing) facts.appendChild(el('span', 'kcal', '1인분 약 ' + perServing.toLocaleString('ko-KR') + 'kcal'));
     body.appendChild(facts);
 
     if (recipe.have.length) body.appendChild(chipRow('have', '있는 재료', recipe.have));
@@ -529,10 +536,18 @@ button { cursor: pointer; }
       detail.ingredients.forEach(function (item) {
         var li = el('li');
         li.appendChild(el('span', null, item.name));
-        li.appendChild(el('span', null, item.amount));
+        li.appendChild(el('span', null, item.amount + (item.kcal ? ' · ' + item.kcal.toLocaleString('ko-KR') + 'kcal' : '')));
         ul.appendChild(li);
       });
       box.appendChild(ul);
+      var kcal = L.calories(detail, detail.servings);
+      if (kcal) {
+        var sum = el('p', 'kcal-sum');
+        sum.appendChild(el('b', null, '1인분 약 ' + kcal.perServing.toLocaleString('ko-KR') + 'kcal'));
+        if (detail.servings > 1) sum.appendChild(document.createTextNode(' · ' + detail.servings + '인분 전체 약 ' + kcal.total.toLocaleString('ko-KR') + 'kcal'));
+        sum.appendChild(el('small', null, '재료별 추정 열량을 더한 값이라 실제와 다를 수 있습니다.'));
+        box.appendChild(sum);
+      }
       body.appendChild(box);
     }
     var how = el('div');

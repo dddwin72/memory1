@@ -66,12 +66,13 @@
       '- 냉장고 재료를 최대한 쓰고, 추가로 사야 하는 재료는 요리마다 2개 이하로 한다.',
       '- ' + RECIPE_COUNT + '가지는 조리법이나 맛이 서로 겹치지 않게 한다. 한식을 우선한다.',
       '- 재료 목록에 음식이 아닌 것이 섞여 있으면 무시한다.',
+      '- kcal은 1인분 열량 추정치(정수)다.',
       '',
       '사진 목록(id = 요리). 추천 요리와 같은 요리가 있으면 photo에 그 id를, 없으면 null을 넣는다. 비슷하기만 한 요리의 id는 쓰지 않는다:',
       photoLines,
       '',
       JSON_ONLY,
-      '{"dishes":[{"name":"요리 이름","summary":"한 문장 소개","minutes":20,"difficulty":"쉬움|보통|어려움",' +
+      '{"dishes":[{"name":"요리 이름","summary":"한 문장 소개","minutes":20,"kcal":450,"difficulty":"쉬움|보통|어려움",' +
         '"have":["냉장고 재료 중 쓰는 것"],"missing":["추가로 필요한 재료"],"photo":"id 또는 null"}]}',
     ].filter(function (line) { return line !== ''; }).join('\n');
   }
@@ -93,9 +94,10 @@
       PANTRY_RULE,
       '- 위 재료와 기본 양념만 쓴다. 분량은 ' + normalizeServings(opts.servings) + '인분. 재료마다 그 인분에 맞는 양을 g, 개, 큰술처럼 구체적으로 적는다.',
       '- 단계는 4~7개, 한 단계는 한두 문장, 불 세기와 시간을 적는다.',
+      '- 재료마다 kcal에 적은 양 전체(' + normalizeServings(opts.servings) + '인분 전체)의 열량을 정수로 적는다. 물·소금처럼 열량이 거의 없으면 0.',
       '',
       JSON_ONLY,
-      '{"ingredients":[{"name":"재료","amount":"분량"}],"steps":["조리 단계"],"tip":"맛을 살리는 한 줄"}',
+      '{"ingredients":[{"name":"재료","amount":"분량","kcal":120}],"steps":["조리 단계"],"tip":"맛을 살리는 한 줄"}',
     ].filter(function (line) { return line !== ''; }).join('\n');
   }
 
@@ -117,13 +119,30 @@
       .filter(Boolean);
   }
 
+  var MAX_DISH_KCAL = 3000;       // 1인분 열량으로 믿을 수 있는 상한
+  var MAX_INGREDIENT_KCAL = 5000; // 재료 한 줄 열량으로 믿을 수 있는 상한
+
+  /* 숫자나 "320kcal" 같은 글에서 열량을 읽는다. 범위를 벗어나면 null. */
+  function readKcal(value, min, max) {
+    var n = typeof value === 'number' ? Math.round(value) : parseInt(value, 10);
+    return Number.isFinite(n) && n >= min && n <= max ? n : null;
+  }
+
+  /* 재료별 열량을 더해 전체와 1인분 열량을 낸다. 열량을 아는 재료가 하나도 없으면 null. */
+  function calories(detail, servings) {
+    var known = detail.ingredients.filter(function (item) { return item.kcal != null; });
+    if (!known.length) return null;
+    var total = known.reduce(function (sum, item) { return sum + item.kcal; }, 0);
+    return { total: total, perServing: Math.round(total / normalizeServings(servings)) };
+  }
+
   function normalizeAmounts(value) {
     if (!Array.isArray(value)) return [];
     return value.map(function (item) {
-      if (typeof item === 'string') return { name: item.trim(), amount: '' };
+      if (typeof item === 'string') return { name: item.trim(), amount: '', kcal: null };
       if (!item || typeof item.name !== 'string') return null;
       var amount = item.amount == null ? '' : String(item.amount).trim();
-      return { name: item.name.trim(), amount: amount };
+      return { name: item.name.trim(), amount: amount, kcal: readKcal(item.kcal, 0, MAX_INGREDIENT_KCAL) };
     }).filter(function (item) { return item && item.name; });
   }
 
@@ -136,6 +155,7 @@
       name: name,
       summary: typeof raw.summary === 'string' ? raw.summary.trim() : '',
       minutes: minutes > 0 ? minutes : null,
+      kcal: readKcal(raw.kcal, 1, MAX_DISH_KCAL),
       difficulty: DIFFICULTIES.indexOf(raw.difficulty) >= 0 ? raw.difficulty : '보통',
       have: textList(raw.have),
       missing: textList(raw.missing),
@@ -184,6 +204,7 @@
     SERVINGS: SERVINGS,
     DEFAULT_SERVINGS: DEFAULT_SERVINGS,
     normalizeServings: normalizeServings,
+    calories: calories,
     buildVisionPrompt: buildVisionPrompt,
     normalizeMenu: normalizeMenu,
     normalizeDetail: normalizeDetail,
