@@ -1,0 +1,17 @@
+{
+  "name": "fridge-chef-functions",
+  "private": true,
+  "description": "냉장고 요리사 API: 브라우저 대신 Claude API를 호출한다",
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
+    "firebase-admin": "^14.6.0",
+    "firebase-functions": "^7.4.0"
+  }
+}

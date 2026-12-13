@@ -329,14 +329,51 @@ button { cursor: pointer; }
     if (code === 'not_granted') return 'Claude 사용을 허용하지 않아 추천할 수 없습니다. 다시 눌러 허용해 주세요.';
     if (code === 'rate_limited') return '요청이 많아 잠시 쉬어야 합니다. 1~2분 뒤에 다시 눌러 주세요.';
     if (code === 'aborted') return '취소했습니다.';
+    if (code === 'offline') return '서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';
+    if (code === 'server_message') return err.message;
     if (err && err.friendly) return err.message;
     return '답을 받는 중에 문제가 생겼습니다. 다시 눌러 주세요.';
   }
   function friendly(message) { var e = new Error(message); e.friendly = true; return e; }
-  async function askJson(prompt, opts) {
+  /* claude.ai 아티팩트 안에서는 window.claude 로, 일반 웹사이트에서는 우리 서버(/api/ask)로 묻는다. */
+  var IS_ARTIFACT = !!(window.claude && window.claude.use);
+  var API_URL = '/api/ask';
+  var PROMPTS = {
+    menu: function (input) { return L.buildMenuPrompt(Object.assign({}, input, { photos: PHOTOS })); },
+    recipe: function (input) { return L.buildRecipePrompt(input); },
+    vision: function () { return L.buildVisionPrompt(); }
+  };
+  function toBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result).split(',')[1] || ''); };
+      reader.onerror = function () { reject(reader.error); };
+      reader.readAsDataURL(blob);
+    });
+  }
+  async function askServer(kind, input, blobs) {
+    var body = Object.assign({ kind: kind }, input);
+    if (blobs) body.images = await Promise.all(blobs.map(toBase64));
+    var response, reply;
+    try {
+      response = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      reply = await response.json();
+    } catch (err) { throw Object.assign(new Error('offline'), { code: 'offline' }); }
+    if (reply && reply.ok) return reply.data;
+    var error = (reply && reply.error) || {};
+    if (error.code === 'rate_limited') throw Object.assign(new Error('rate limited'), { code: 'rate_limited' });
+    if (error.code === 'bad_request' || error.code === 'refused') throw Object.assign(new Error(String(error.message || '')), { code: 'server_message' });
+    throw new Error('server ' + response.status);
+  }
+  async function ask(kind, input, blobs) {
+    if (!IS_ARTIFACT) return askServer(kind, input, blobs);
     var sample = await getSample();
     if (!sample) throw Object.assign(new Error('no sample'), { code: 'no_sample' });
-    return sample.json(prompt, Object.assign({ cache: false }, opts));
+    if (blobs) {
+      var limits = await sample.limits();
+      if (!limits || !limits.images) throw friendly('지금은 사진을 읽을 수 없습니다. 재료 이름을 직접 적어 주세요.');
+    }
+    return sample.json(PROMPTS[kind](input), blobs ? { cache: false, images: blobs } : { cache: false, modelTier: 'default' });
   }
 
   /* ---------- 사진에서 재료 읽기 ---------- */
@@ -384,11 +421,7 @@ button { cursor: pointer; }
         catch (err) { throw friendly('이 사진은 열 수 없습니다. JPG나 PNG로 다시 올려 주세요.'); }
       }
       showThumbs(blobs);
-      var sample = await getSample();
-      if (!sample) throw Object.assign(new Error('no sample'), { code: 'no_sample' });
-      var limits = await sample.limits();
-      if (!limits || !limits.images) throw friendly('지금은 사진을 읽을 수 없습니다. 재료 이름을 직접 적어 주세요.');
-      var answer = await askJson(L.buildVisionPrompt(), { images: blobs });
+      var answer = await ask('vision', {}, blobs);
       var found = L.normalizeIngredientList(answer);
       if (!found.length) { setPhotoStatus('사진에서 재료를 찾지 못했습니다. 더 밝고 가까이 찍은 사진으로 다시 올려 주세요.', true); return; }
       var added = addIngredients(found.join(','));
@@ -515,8 +548,10 @@ button { cursor: pointer; }
     setBusy('detail');
     renderBoard();
     try {
-      var prompt = L.buildRecipePrompt({ dish: dish, ingredients: state.ingredients, meal: state.recipesMeal || state.meal });
-      var answer = await askJson(prompt, { modelTier: 'default' });
+      var answer = await ask('recipe', {
+        dish: { name: dish.name, summary: dish.summary, missing: dish.missing },
+        ingredients: state.ingredients, meal: state.recipesMeal || state.meal
+      });
       var detail;
       try { detail = L.normalizeDetail(answer); }
       catch (err) { throw friendly('레시피를 다 받지 못했습니다. 다시 눌러 주세요.'); }
@@ -578,8 +613,7 @@ button { cursor: pointer; }
     setStatus(L.MEALS[meal].label + ' 요리를 고르는 중입니다. 20~30초쯤 걸립니다…');
     renderBoard();
     try {
-      var prompt = L.buildMenuPrompt({ ingredients: state.ingredients, meal: meal, exclude: exclude, photos: PHOTOS });
-      var answer = await askJson(prompt, { modelTier: 'default' });
+      var answer = await ask('menu', { ingredients: state.ingredients, meal: meal, exclude: exclude });
       var recipes;
       try { recipes = L.normalizeMenu(answer, PHOTOS.map(function (p) { return p.id; })); }
       catch (err) { throw friendly('요리 ' + L.RECIPE_COUNT + '가지를 다 받지 못했습니다. 다시 눌러 주세요.'); }
@@ -644,7 +678,7 @@ button { cursor: pointer; }
     $('go').addEventListener('click', function () { recommend(false); });
     $('more').addEventListener('click', function () { recommend(true); });
 
-    getSample().then(function (sample) {
+    if (IS_ARTIFACT) getSample().then(function (sample) {
       if (!sample) setStatus('Claude에 연결되지 않았습니다. claude.ai에 로그인한 상태로 열면 추천을 받을 수 있습니다.', true);
     });
   }

@@ -1,0 +1,4 @@
+node_modules/
+# 배포 직전에 상위 폴더에서 복사해 오는 파일
+logic.js
+photos.js

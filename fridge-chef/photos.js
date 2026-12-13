@@ -1,4 +1,5 @@
-window.FRIDGE_PHOTOS = [
+/* 브라우저에서는 전역 FRIDGE_PHOTOS, 서버(node)에서는 require로 읽는다. */
+var FRIDGE_PHOTOS = [
  {
   "id": "budae-jjigae",
   "name": "부대찌개",
@@ -400,3 +401,4 @@ window.FRIDGE_PHOTOS = [
   "source": "https://commons.wikimedia.org/wiki/File:Korean_fried_chicken_240206.jpg"
  }
 ];
+if (typeof module !== 'undefined' && module.exports) module.exports = FRIDGE_PHOTOS;
