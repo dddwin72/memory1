@@ -18,7 +18,14 @@ firebase login
 ```
 
 ```bash
-cd fridge-chef && firebase use --add
+cd fridge-chef
+```
+
+프로젝트는 `.firebaserc`에 `cooker-today`로 적혀 있습니다. Firebase 콘솔의 프로젝트 ID가 다르면
+(예: `cooker-today-1a2b3`) 아래 명령으로 바꿉니다.
+
+```bash
+firebase use --add
 ```
 
 ```bash
@@ -37,7 +44,7 @@ firebase functions:secrets:set ANTHROPIC_API_KEY
 firebase deploy
 ```
 
-끝나면 `https://<프로젝트ID>.web.app` 주소로 열립니다.
+끝나면 `https://cooker-today.web.app` 주소로 열립니다.
 
 ## 3. hosting.kr 도메인 연결
 
