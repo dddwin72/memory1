@@ -41,8 +41,11 @@ firebase deploy
 
 ## 3. hosting.kr 도메인 연결
 
-1. hosting.kr에서 도메인을 구입합니다.
-2. Firebase 콘솔 → Hosting → **커스텀 도메인 추가**에 도메인을 입력합니다.
+사이트 주소는 `cooker.today` 입니다.
+
+1. hosting.kr에서 `cooker.today`를 구입합니다.
+2. Firebase 콘솔 → Hosting → **커스텀 도메인 추가**에 `cooker.today`를 입력합니다.
+   `www.cooker.today`도 쓰려면 한 번 더 추가하고 "cooker.today로 리디렉션"을 고릅니다.
 3. Firebase가 보여 주는 레코드(TXT 1개, A 또는 CNAME)를
    hosting.kr → 나의 서비스 → 도메인 관리 → **DNS 레코드 설정**에 그대로 넣습니다.
    (네임서버는 hosting.kr 기본 네임서버 그대로 둡니다.)
