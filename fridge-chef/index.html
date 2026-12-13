@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>냉장고 요리사</title>
-<meta name="claude:search" content="냉장고에 있는 재료를 적거나 재료 사진을 올리면 아침, 점심, 저녁 끼니에 어울리는 요리 열 가지를 레시피와 참고 사진과 함께 추천해 주는 한국어 요리 추천 도구입니다. 재료를 꼬리표처럼 붙이고 끼니를 고른 뒤 추천을 받습니다. 분식집 차림표 같은 글씨와 냉장고 속 같은 서늘한 색을 씁니다. 냉장고 파먹기, 레시피 추천기라고도 부를 수 있습니다.">
+<meta name="claude:search" content="냉장고에 있는 재료를 적거나 재료 사진을 올리면 아침, 점심, 저녁 끼니에 어울리는 요리 열 가지를 레시피와 참고 사진과 함께 추천해 주는 한국어 요리 추천 도구입니다. 재료를 꼬리표처럼 붙이고 끼니를 고른 뒤 추천을 받고, 마음에 드는 요리의 레시피 보기를 누르면 분량과 조리법이 나옵니다. 분식집 차림표 같은 글씨와 냉장고 속 같은 서늘한 색을 씁니다. 냉장고 파먹기, 레시피 추천기라고도 부를 수 있습니다.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Do+Hyeon&family=Gowun+Dodum&display=swap" rel="stylesheet">
 <style>
@@ -126,7 +126,12 @@ button { cursor: pointer; }
 .board-head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; justify-content: space-between; }
 .board-head h2 { font-family: var(--display); font-weight: 400; font-size: 1.7rem; margin: 0; text-wrap: balance; }
 .cards { display: grid; gap: 18px; }
+@media (min-width: 600px) and (max-width: 899px) { .cards.three { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; } }
 @media (min-width: 1100px) { .cards.three { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; } }
+.open { display: grid; gap: 6px; }
+.open .ghost { width: 100%; border-color: var(--leaf); font-family: var(--display); font-size: 1.1rem; }
+.open .status { min-height: 0; }
+.body h3:focus { outline: none; }
 
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; box-shadow: var(--shadow); display: grid; min-width: 0; }
 .shot { position: relative; aspect-ratio: 4 / 3; background: var(--line); }
@@ -178,7 +183,7 @@ button { cursor: pointer; }
   <section class="desk" aria-label="재료와 끼니">
     <header class="brand">
       <h1>냉장고 <span>요리사</span></h1>
-      <p>있는 재료를 알려 주면 지금 끼니에 맞는 요리 열 가지와 만드는 법을 알려 드립니다.</p>
+      <p>있는 재료를 알려 주면 지금 끼니에 맞는 요리 열 가지를 추천하고, 고른 요리의 만드는 법을 알려 드립니다.</p>
     </header>
 
     <div class="block">
@@ -225,7 +230,7 @@ button { cursor: pointer; }
         <ol>
           <li>완성된 모습을 가늠할 참고 사진</li>
           <li>조리 시간과 난이도, 가진 재료와 더 사야 할 재료</li>
-          <li>2인분 기준 분량과 순서대로 따라 하는 조리법</li>
+          <li>만들 요리의 레시피 보기를 누르면 2인분 분량과 조리법</li>
         </ol>
         <p>소금, 간장, 식용유 같은 기본 양념은 집에 있다고 보고 추천합니다.</p>
       </div>
@@ -260,7 +265,9 @@ button { cursor: pointer; }
   };
 
   var state = { ingredients: [], isExample: false, meal: L.defaultMeal(new Date().getHours()), recipes: [], recipesMeal: null, seen: [] };
-  var busy = false;
+  var busy = false;        /* false | 'photos' | 'recipes' | 'detail' */
+  var loadingDish = null;
+  var detailError = null;
   var samplePromise = null;
 
   /* ---------- 저장 ---------- */
@@ -368,7 +375,7 @@ button { cursor: pointer; }
     var images = files.filter(function (f) { return f.type.indexOf('image/') === 0; });
     if (!images.length) { setPhotoStatus('사진 파일(JPG, PNG 등)만 올릴 수 있습니다.', true); return; }
     var note = images.length > MAX_PHOTOS ? ' 사진은 앞의 ' + MAX_PHOTOS + '장만 읽었습니다.' : '';
-    setBusy(true);
+    setBusy('photos');
     setPhotoStatus('사진 속 재료를 읽는 중입니다…');
     try {
       var blobs = [];
@@ -443,7 +450,9 @@ button { cursor: pointer; }
     if (parts.photo) card.appendChild(creditLine(parts.photo));
 
     var body = el('div', 'body');
-    body.appendChild(el('h3', null, recipe.name));
+    var title = el('h3', null, recipe.name);
+    title.tabIndex = -1;
+    body.appendChild(title);
     if (recipe.summary) body.appendChild(el('p', null, recipe.summary));
 
     var facts = el('div', 'facts');
@@ -455,11 +464,17 @@ button { cursor: pointer; }
     if (recipe.have.length) body.appendChild(chipRow('have', '있는 재료', recipe.have));
     body.appendChild(recipe.missing.length ? chipRow('buy', '더 필요한 재료', recipe.missing) : el('p', 'note', '더 살 재료 없이 만들 수 있습니다.'));
 
-    if (recipe.ingredients.length) {
+    if (recipe.detail) appendDetail(body, recipe.detail);
+    else body.appendChild(recipeButton(recipe, index));
+    card.appendChild(body);
+    return card;
+  }
+  function appendDetail(body, detail) {
+    if (detail.ingredients.length) {
       var box = el('div');
       box.appendChild(el('h4', null, '분량'));
       var ul = el('ul', 'amounts');
-      recipe.ingredients.forEach(function (item) {
+      detail.ingredients.forEach(function (item) {
         var li = el('li');
         li.appendChild(el('span', null, item.name));
         li.appendChild(el('span', null, item.amount));
@@ -468,17 +483,55 @@ button { cursor: pointer; }
       box.appendChild(ul);
       body.appendChild(box);
     }
-
     var how = el('div');
     how.appendChild(el('h4', null, '만드는 법'));
     var ol = el('ol', 'steps');
-    recipe.steps.forEach(function (step) { ol.appendChild(el('li', null, step)); });
+    detail.steps.forEach(function (step) { ol.appendChild(el('li', null, step)); });
     how.appendChild(ol);
     body.appendChild(how);
-
-    if (recipe.tip) body.appendChild(el('p', 'tip', recipe.tip));
-    card.appendChild(body);
-    return card;
+    if (detail.tip) body.appendChild(el('p', 'tip', detail.tip));
+  }
+  function recipeButton(recipe, index) {
+    var wrap = el('div', 'open');
+    var loading = busy === 'detail' && loadingDish === index;
+    var button = el('button', 'ghost', loading ? '레시피 쓰는 중… 20초쯤 걸립니다' : '레시피 보기');
+    button.type = 'button';
+    button.disabled = !!busy;
+    button.setAttribute('aria-label', recipe.name + ' 레시피 보기');
+    button.addEventListener('click', function () { openRecipe(index); });
+    wrap.appendChild(button);
+    if (detailError && detailError.index === index) {
+      var note = el('p', 'status error', detailError.text);
+      note.setAttribute('role', 'status');
+      wrap.appendChild(note);
+    }
+    return wrap;
+  }
+  async function openRecipe(index) {
+    var dish = state.recipes[index];
+    if (busy || !dish || dish.detail) return;
+    detailError = null;
+    loadingDish = index;
+    setBusy('detail');
+    renderBoard();
+    try {
+      var prompt = L.buildRecipePrompt({ dish: dish, ingredients: state.ingredients, meal: state.recipesMeal || state.meal });
+      var answer = await askJson(prompt, { modelTier: 'default' });
+      var detail;
+      try { detail = L.normalizeDetail(answer); }
+      catch (err) { throw friendly('레시피를 다 받지 못했습니다. 다시 눌러 주세요.'); }
+      setState({ recipes: state.recipes.map(function (r, i) { return i === index ? Object.assign({}, r, { detail: detail }) : r; }) });
+    } catch (err) {
+      console.error('레시피 받기 실패', err);
+      detailError = { index: index, text: explain(err) };
+    } finally {
+      loadingDish = null;
+      setBusy(false);
+      renderBoard();
+      var card = $('cards').children[index];
+      var target = card && (card.querySelector('.open button') || card.querySelector('h3'));
+      if (target) target.focus({ preventScroll: true });
+    }
   }
   function skeletonCard(index) {
     var card = el('div', 'card skeleton');
@@ -520,17 +573,18 @@ button { cursor: pointer; }
     var exclude = keepSeen ? state.seen : [];
     var meal = state.meal;
     var arrived = false;
+    detailError = null;
     setBusy('recipes');
-    setStatus(L.MEALS[meal].label + ' 요리를 고르는 중입니다. 1~2분쯤 걸립니다…');
+    setStatus(L.MEALS[meal].label + ' 요리를 고르는 중입니다. 20~30초쯤 걸립니다…');
     renderBoard();
     try {
-      var prompt = L.buildRecipePrompt({ ingredients: state.ingredients, meal: meal, exclude: exclude, photos: PHOTOS });
+      var prompt = L.buildMenuPrompt({ ingredients: state.ingredients, meal: meal, exclude: exclude, photos: PHOTOS });
       var answer = await askJson(prompt, { modelTier: 'default' });
       var recipes;
-      try { recipes = L.normalizeRecipes(answer, PHOTOS.map(function (p) { return p.id; })); }
+      try { recipes = L.normalizeMenu(answer, PHOTOS.map(function (p) { return p.id; })); }
       catch (err) { throw friendly('요리 ' + L.RECIPE_COUNT + '가지를 다 받지 못했습니다. 다시 눌러 주세요.'); }
       setState({ recipes: recipes, recipesMeal: meal, seen: exclude.concat(recipes.map(function (r) { return r.name; })).slice(-60) });
-      setStatus('요리 ' + L.RECIPE_COUNT + '가지가 나왔습니다.');
+      setStatus('요리 ' + L.RECIPE_COUNT + '가지가 나왔습니다. 만들 요리의 레시피 보기를 눌러 주세요.');
       arrived = true;
     } catch (err) {
       console.error('추천 실패', err);

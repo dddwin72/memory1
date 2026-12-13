@@ -37,32 +37,57 @@
     return 'dinner';
   }
 
-  function buildRecipePrompt(opts) {
+  var PANTRY_RULE = '- 소금, 설탕, 간장, 식용유, 참기름, 후추, 고춧가루, 다진 마늘, 물 같은 기본 양념은 집에 있다고 본다.';
+  var JSON_ONLY = '아래 JSON만 출력한다. 설명이나 코드 펜스는 쓰지 않는다.';
+
+  /* 1단계: 요리 이름과 요약만 받는다. 조리법은 고른 요리에 대해서만 따로 묻는다. */
+  function buildMenuPrompt(opts) {
     var meal = MEALS[opts.meal];
     if (!meal) throw new Error('알 수 없는 끼니입니다.');
     if (!opts.ingredients.length) throw new Error('재료를 하나 이상 넣어 주세요.');
     var photoLines = opts.photos.map(function (p) { return p.id + ' = ' + p.name; }).join('\n');
     return [
-      '당신은 한국 가정식에 밝은 요리사입니다. 냉장고 재료로 만들 요리를 정확히 ' + RECIPE_COUNT + '가지 추천하세요.',
+      '당신은 한국 가정식에 밝은 요리사입니다. 냉장고 재료로 만들 요리를 정확히 ' + RECIPE_COUNT + '가지 추천하세요. 조리법은 적지 않습니다.',
       '',
       '냉장고 재료: ' + opts.ingredients.join(', '),
       '끼니: ' + meal.guide,
       opts.exclude.length ? '이미 추천한 요리(다시 추천 금지): ' + opts.exclude.join(', ') : '',
       '',
       '규칙:',
-      '- 소금, 설탕, 간장, 식용유, 참기름, 후추, 고춧가루, 다진 마늘, 물 같은 기본 양념은 집에 있다고 본다.',
+      PANTRY_RULE,
       '- 냉장고 재료를 최대한 쓰고, 추가로 사야 하는 재료는 요리마다 2개 이하로 한다.',
       '- ' + RECIPE_COUNT + '가지는 조리법이나 맛이 서로 겹치지 않게 한다. 한식을 우선한다.',
-      '- 분량은 2인분. 단계는 4~7개, 한 단계는 한두 문장, 불 세기와 시간을 적는다.',
       '- 재료 목록에 음식이 아닌 것이 섞여 있으면 무시한다.',
       '',
       '사진 목록(id = 요리). 추천 요리와 같은 요리가 있으면 photo에 그 id를, 없으면 null을 넣는다. 비슷하기만 한 요리의 id는 쓰지 않는다:',
       photoLines,
       '',
-      '아래 JSON만 출력한다. 설명이나 코드 펜스는 쓰지 않는다.',
-      '{"recipes":[{"name":"요리 이름","summary":"한 문장 소개","minutes":20,"difficulty":"쉬움|보통|어려움",' +
-        '"have":["냉장고 재료 중 쓰는 것"],"missing":["추가로 필요한 재료"],' +
-        '"ingredients":[{"name":"재료","amount":"분량"}],"steps":["조리 단계"],"photo":"id 또는 null","tip":"맛을 살리는 한 줄"}]}',
+      JSON_ONLY,
+      '{"dishes":[{"name":"요리 이름","summary":"한 문장 소개","minutes":20,"difficulty":"쉬움|보통|어려움",' +
+        '"have":["냉장고 재료 중 쓰는 것"],"missing":["추가로 필요한 재료"],"photo":"id 또는 null"}]}',
+    ].filter(function (line) { return line !== ''; }).join('\n');
+  }
+
+  /* 2단계: 고른 요리 하나의 분량과 조리법. */
+  function buildRecipePrompt(opts) {
+    var meal = MEALS[opts.meal];
+    if (!meal) throw new Error('알 수 없는 끼니입니다.');
+    if (!opts.dish || !opts.dish.name) throw new Error('요리를 골라 주세요.');
+    return [
+      '당신은 한국 가정식에 밝은 요리사입니다. 아래 요리의 레시피를 써 주세요.',
+      '',
+      '요리: ' + opts.dish.name + (opts.dish.summary ? ' (' + opts.dish.summary + ')' : ''),
+      '냉장고 재료: ' + opts.ingredients.join(', '),
+      opts.dish.missing && opts.dish.missing.length ? '추가로 살 재료: ' + opts.dish.missing.join(', ') : '',
+      '끼니: ' + meal.guide,
+      '',
+      '규칙:',
+      PANTRY_RULE,
+      '- 위 재료와 기본 양념만 쓴다. 분량은 2인분.',
+      '- 단계는 4~7개, 한 단계는 한두 문장, 불 세기와 시간을 적는다.',
+      '',
+      JSON_ONLY,
+      '{"ingredients":[{"name":"재료","amount":"분량"}],"steps":["조리 단계"],"tip":"맛을 살리는 한 줄"}',
     ].filter(function (line) { return line !== ''; }).join('\n');
   }
 
@@ -94,11 +119,10 @@
     }).filter(function (item) { return item && item.name; });
   }
 
-  function normalizeRecipe(raw, photoIds) {
+  function normalizeDish(raw, photoIds) {
     if (!raw || typeof raw !== 'object') return null;
     var name = typeof raw.name === 'string' ? raw.name.trim() : '';
-    var steps = textList(raw.steps).map(function (s) { return s.replace(/^\s*\d+\s*[.)]\s*/, ''); }).filter(Boolean);
-    if (!name || !steps.length) return null;
+    if (!name) return null;
     var minutes = parseInt(raw.minutes, 10);
     return {
       name: name,
@@ -107,19 +131,27 @@
       difficulty: DIFFICULTIES.indexOf(raw.difficulty) >= 0 ? raw.difficulty : '보통',
       have: textList(raw.have),
       missing: textList(raw.missing),
-      ingredients: normalizeAmounts(raw.ingredients),
-      steps: steps,
       photo: photoIds.indexOf(raw.photo) >= 0 ? raw.photo : null,
-      tip: typeof raw.tip === 'string' ? raw.tip.trim() : '',
     };
   }
 
-  function normalizeRecipes(value, photoIds) {
-    var list = Array.isArray(value) ? value : value && value.recipes;
+  function normalizeMenu(value, photoIds) {
+    var list = Array.isArray(value) ? value : value && value.dishes;
     if (!Array.isArray(list)) throw new Error('요리 추천을 읽지 못했습니다.');
-    var recipes = list.map(function (r) { return normalizeRecipe(r, photoIds); }).filter(Boolean).slice(0, RECIPE_COUNT);
-    if (recipes.length < RECIPE_COUNT) throw new Error('요리 ' + RECIPE_COUNT + '가지를 다 받지 못했습니다.');
-    return recipes;
+    var dishes = list.map(function (d) { return normalizeDish(d, photoIds); }).filter(Boolean).slice(0, RECIPE_COUNT);
+    if (dishes.length < RECIPE_COUNT) throw new Error('요리 ' + RECIPE_COUNT + '가지를 다 받지 못했습니다.');
+    return dishes;
+  }
+
+  function normalizeDetail(value) {
+    if (!value || typeof value !== 'object') throw new Error('레시피를 읽지 못했습니다.');
+    var steps = textList(value.steps).map(function (s) { return s.replace(/^\s*\d+\s*[.)]\s*/, ''); }).filter(Boolean);
+    if (!steps.length) throw new Error('레시피에 조리 단계가 없습니다.');
+    return {
+      ingredients: normalizeAmounts(value.ingredients),
+      steps: steps,
+      tip: typeof value.tip === 'string' ? value.tip.trim() : '',
+    };
   }
 
   function normalizeIngredientList(value) {
@@ -139,9 +171,11 @@
     RECIPE_COUNT: RECIPE_COUNT,
     parseIngredients: parseIngredients,
     defaultMeal: defaultMeal,
+    buildMenuPrompt: buildMenuPrompt,
     buildRecipePrompt: buildRecipePrompt,
     buildVisionPrompt: buildVisionPrompt,
-    normalizeRecipes: normalizeRecipes,
+    normalizeMenu: normalizeMenu,
+    normalizeDetail: normalizeDetail,
     normalizeIngredientList: normalizeIngredientList,
     fitWithin: fitWithin,
   };

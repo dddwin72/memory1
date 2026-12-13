@@ -3,13 +3,6 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const L = createRequire(import.meta.url)('./logic.js');
 
-const good = (over = {}) => ({
-  name: '김치찌개', summary: '얼큰한 찌개', minutes: 25, difficulty: '쉬움',
-  have: ['김치', '두부'], missing: ['돼지고기'],
-  ingredients: [{ name: '김치', amount: '1컵' }],
-  steps: ['김치를 볶는다', '물을 붓고 끓인다'], photo: 'kimchi-jjigae', tip: '신김치가 좋다', ...over,
-});
-
 test('parseIngredients splits on commas, newlines and trims', () => {
   assert.deepEqual(L.parseIngredients(' 계란, 두부\n대파 ,, ', []), ['계란', '두부', '대파']);
 });
@@ -30,33 +23,37 @@ test('defaultMeal follows the clock', () => {
   assert.equal(L.defaultMeal(16), 'dinner');
   assert.equal(L.defaultMeal(2), 'dinner');
 });
-test('buildRecipePrompt carries ingredients, meal, exclusions and photo ids', () => {
-  const p = L.buildRecipePrompt({ ingredients: ['계란', '두부'], meal: 'breakfast', exclude: ['계란말이'], photos: [{ id: 'gyeran-jjim', name: '계란찜' }] });
+const dish = (over = {}) => ({
+  name: '김치찌개', summary: '얼큰한 찌개', minutes: 25, difficulty: '쉬움',
+  have: ['김치', '두부'], missing: ['돼지고기'], photo: 'kimchi-jjigae', ...over,
+});
+
+test('buildMenuPrompt carries ingredients, meal, exclusions and photo ids, and asks for no steps', () => {
+  const p = L.buildMenuPrompt({ ingredients: ['계란', '두부'], meal: 'breakfast', exclude: ['계란말이'], photos: [{ id: 'gyeran-jjim', name: '계란찜' }] });
   for (const s of ['계란', '두부', '아침', '계란말이', 'gyeran-jjim', '계란찜', '10가지']) assert.ok(p.includes(s), s);
+  assert.ok(!p.includes('"steps"'));
 });
-test('buildRecipePrompt rejects an empty ingredient list and an unknown meal', () => {
-  assert.throws(() => L.buildRecipePrompt({ ingredients: [], meal: 'lunch', exclude: [], photos: [] }));
-  assert.throws(() => L.buildRecipePrompt({ ingredients: ['a'], meal: 'brunch', exclude: [], photos: [] }));
+test('buildMenuPrompt rejects an empty ingredient list and an unknown meal', () => {
+  assert.throws(() => L.buildMenuPrompt({ ingredients: [], meal: 'lunch', exclude: [], photos: [] }));
+  assert.throws(() => L.buildMenuPrompt({ ingredients: ['a'], meal: 'brunch', exclude: [], photos: [] }));
 });
-test('normalizeRecipes accepts {recipes:[...]} or a bare array and returns exactly 10', () => {
-  const ten = Array.from({ length: 10 }, (_, i) => good({ name: 'r' + i }));
+test('normalizeMenu accepts {dishes:[...]} or a bare array and returns exactly 10', () => {
+  const ten = Array.from({ length: 10 }, (_, i) => dish({ name: 'r' + i }));
   assert.equal(L.RECIPE_COUNT, 10);
-  assert.equal(L.normalizeRecipes({ recipes: ten }, ['kimchi-jjigae']).length, 10);
-  assert.equal(L.normalizeRecipes([...ten, good({ name: 'extra' })], ['kimchi-jjigae']).length, 10);
+  assert.equal(L.normalizeMenu({ dishes: ten }, ['kimchi-jjigae']).length, 10);
+  assert.equal(L.normalizeMenu([...ten, dish({ name: 'extra' })], ['kimchi-jjigae']).length, 10);
 });
-test('normalizeRecipes throws when fewer than 10 usable recipes', () => {
-  assert.throws(() => L.normalizeRecipes({ recipes: Array(9).fill(good()) }, []));
-  assert.throws(() => L.normalizeRecipes('죄송합니다', []));
-  assert.throws(() => L.normalizeRecipes(null, []));
-  assert.throws(() => L.normalizeRecipes([...Array(9).fill(good()), good({ steps: [] })], []));
-  assert.throws(() => L.normalizeRecipes([...Array(9).fill(good()), good({ name: '' })], []));
+test('normalizeMenu throws when fewer than 10 usable dishes', () => {
+  assert.throws(() => L.normalizeMenu({ dishes: Array(9).fill(dish()) }, []));
+  assert.throws(() => L.normalizeMenu('죄송합니다', []));
+  assert.throws(() => L.normalizeMenu(null, []));
+  assert.throws(() => L.normalizeMenu([...Array(9).fill(dish()), dish({ name: '' })], []));
 });
-test('normalizeRecipes drops unknown photo ids and repairs loose fields', () => {
-  const r = L.normalizeRecipes([
-    good({ photo: 'nope' }),
-    good({ minutes: '30분', difficulty: '매우 어려움', have: null, missing: 'x', tip: 5 }),
-    good({ ingredients: ['소금 약간', { name: '물', amount: 2 }, { amount: '1' }], steps: ['1. 썬다', '', 3] }),
-    ...Array(7).fill(good()),
+test('normalizeMenu drops unknown photo ids and repairs loose fields', () => {
+  const r = L.normalizeMenu([
+    dish({ photo: 'nope' }),
+    dish({ minutes: '30분', difficulty: '매우 어려움', have: null, missing: 'x', summary: 7 }),
+    ...Array(8).fill(dish()),
   ], ['kimchi-jjigae']);
   assert.equal(r[0].photo, null);
   assert.equal(r[1].photo, 'kimchi-jjigae');
@@ -64,9 +61,21 @@ test('normalizeRecipes drops unknown photo ids and repairs loose fields', () => 
   assert.equal(r[1].difficulty, '보통');
   assert.deepEqual(r[1].have, []);
   assert.deepEqual(r[1].missing, []);
-  assert.equal(r[1].tip, '');
-  assert.deepEqual(r[2].ingredients, [{ name: '소금 약간', amount: '' }, { name: '물', amount: '2' }]);
-  assert.deepEqual(r[2].steps, ['썬다']);
+  assert.equal(r[1].summary, '');
+});
+test('buildRecipePrompt names the chosen dish, the fridge ingredients and the meal', () => {
+  const p = L.buildRecipePrompt({ dish: dish(), ingredients: ['김치', '두부'], meal: 'dinner' });
+  for (const s of ['김치찌개', '얼큰한 찌개', '김치', '두부', '저녁', '"steps"']) assert.ok(p.includes(s), s);
+  assert.throws(() => L.buildRecipePrompt({ dish: { name: '' }, ingredients: ['a'], meal: 'dinner' }));
+});
+test('normalizeDetail repairs amounts and steps, and throws without steps', () => {
+  const d = L.normalizeDetail({ ingredients: ['소금 약간', { name: '물', amount: 2 }, { amount: '1' }], steps: ['1. 썬다', '', 3, '2) 볶는다'], tip: 5 });
+  assert.deepEqual(d.ingredients, [{ name: '소금 약간', amount: '' }, { name: '물', amount: '2' }]);
+  assert.deepEqual(d.steps, ['썬다', '볶는다']);
+  assert.equal(d.tip, '');
+  assert.throws(() => L.normalizeDetail({ steps: [] }));
+  assert.throws(() => L.normalizeDetail('미안'));
+  assert.throws(() => L.normalizeDetail(null));
 });
 test('normalizeIngredientList cleans what the photo reading returns', () => {
   assert.deepEqual(L.normalizeIngredientList({ ingredients: ['계란', ' 계란', '', 3, '대파'] }), ['계란', '대파']);
