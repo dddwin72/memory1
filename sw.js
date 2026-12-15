@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Recordings live in IndexedDB, not here.
-const CACHE = 'sorisuchup-v2';
+const CACHE = 'sorisuchup-v3';
 const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'stt-worker.js'];
 
 self.addEventListener('install', (e) => {

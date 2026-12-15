@@ -73,7 +73,7 @@ input, textarea { font: inherit; color: inherit; }
   padding-top: env(safe-area-inset-top, 0px);
   padding-left: max(16px, env(safe-area-inset-left, 0px));
   padding-right: max(16px, env(safe-area-inset-right, 0px));
-  padding-bottom: calc(150px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(190px + env(safe-area-inset-bottom, 0px));
 }
 
 /* Header */
@@ -151,7 +151,8 @@ input, textarea { font: inherit; color: inherit; }
 .deck.recording .rec-btn span { width: 28px; height: 28px; border-radius: 6px; }
 .toggle { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .toggle input { accent-color: var(--accent); width: 18px; height: 18px; }
-.deck.recording .toggle { display: none; }
+.toggles { display: flex; flex-wrap: wrap; justify-content: center; column-gap: 16px; row-gap: 4px; }
+.deck.recording .toggles { display: none; }
 
 /* Detail sheet */
 .sheet-wrap { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.35); display: flex; align-items: flex-end; justify-content: center; }
@@ -250,7 +251,10 @@ label.field { font-size: 12px; font-weight: 600; letter-spacing: .06em; color: v
       <button class="rec-btn" id="recBtn" aria-label="녹음 시작"><span></span></button>
       <div class="side"><button class="ctl" id="pauseBtn" disabled>일시정지</button></div>
     </div>
-    <label class="toggle" id="sttToggle" hidden><input type="checkbox" id="sttOn"> 녹음하면서 받아쓰기 (한국어)</label>
+    <div class="toggles">
+      <label class="toggle" id="sttToggle" hidden><input type="checkbox" id="sttOn"> 녹음하면서 받아쓰기</label>
+      <label class="toggle"><input type="checkbox" id="autoStt" checked> 저장하면 자동으로 텍스트 변환</label>
+    </div>
   </div>
 </section>
 
@@ -546,7 +550,7 @@ label.field { font-size: 12px; font-weight: 600; letter-spacing: .06em; color: v
     if (!chunks.length || duration < 0.5) { toast('녹음이 너무 짧아 저장하지 않았어요.'); return; }
     const created = Date.now();
     const text = (finalText + ' ' + interimText).replace(/\s+/g, ' ').trim();
-    const m = { id: String(created) + Math.random().toString(36).slice(2, 6), created, title: defaultTitle(created), duration, mime: type, blob: new Blob(chunks, { type }), text };
+    const m = { id: String(created) + Math.random().toString(36).slice(2, 6), created, title: defaultTitle(created), duration, mime: type, blob: new Blob(chunks, { type }), text, autoText: text };
     chunks = [];
     await save(m);
     toast('저장했어요.');
@@ -569,6 +573,7 @@ label.field { font-size: 12px; font-weight: 600; letter-spacing: .06em; color: v
     memos.push(m);
     try { await store.put(m); } catch { toast('기기 저장 공간에 쓰지 못했어요. 앱을 닫으면 사라질 수 있어요.'); }
     render();
+    if (autoSttOn()) transcribe(m.id, true);
   }
 
   /* waveform */
@@ -813,6 +818,8 @@ label.field { font-size: 12px; font-weight: 600; letter-spacing: .06em; color: v
   function renderStt() {
     if (!openId) return;
     const job = sttJobs.get(openId);
+    const done = memos.find((x) => x.id === openId)?.sttDone;
+    $('sttBtn').textContent = done ? '다시 변환' : '텍스트로 변환';
     $('sttBtn').disabled = !!job;
     $('sttModel').disabled = !!job;
     $('sttStatus').hidden = !job;
@@ -856,50 +863,103 @@ label.field { font-size: 12px; font-weight: 600; letter-spacing: .06em; color: v
           data.type === 'done' ? resolve(data.text) : reject(new Error(data.message));
         }
       };
-      const onErr = (e) => { done(); w.terminate(); sttWorker = null; reject(new Error((e && e.message) || 'worker failed')); };
+      // The worker only errors at this level when its module (the speech library) fails to load.
+      const onErr = () => { done(); w.terminate(); sttWorker = null; reject(new Error('module load failed')); };
       w.addEventListener('message', onMsg);
       w.addEventListener('error', onErr);
       w.postMessage({ id, audio, model }, [audio.buffer]);
     });
   }
 
-  function transcribe(id) {
+  /* automatic conversion of every saved recording */
+  const sttSupported = () => !!window.Worker && !!(window.OfflineAudioContext || window.webkitOfflineAudioContext);
+  const autoSttOn = () => $('autoStt').checked && sttSupported();
+  // Set when the model can't be downloaded, so queued automatic jobs stop instead of failing one by one.
+  let autoBlocked = false;
+  try { $('autoStt').checked = localStorage.getItem('autoStt') !== '0'; } catch {}
+  $('autoStt').onchange = () => {
+    try { localStorage.setItem('autoStt', $('autoStt').checked ? '1' : '0'); } catch {}
+    if ($('autoStt').checked) { autoBlocked = false; queuePending(); }
+  };
+  // Older notes converted by hand before the sttDone flag existed carry this marker.
+  const wasConverted = (m) => m.sttDone || /\[음성 변환\]/.test(m.text || '');
+  function queuePending() {
+    if (!autoSttOn()) return;
+    memos
+      .filter((m) => !wasConverted(m) && !m.sttFailed)
+      .sort((a, b) => b.created - a.created)
+      .forEach((m) => transcribe(m.id, true));
+  }
+  // Converting while recording would compete for the CPU and microphone pipeline.
+  const waitUntilNotRecording = () => new Promise((res) => {
+    const check = () => (rec ? setTimeout(check, 1000) : res());
+    check();
+  });
+  const isNetworkError = (msg) => !navigator.onLine || /fetch|network|load|import|module|Could not locate/i.test(msg);
+
+  function transcribe(id, auto = false) {
     const m = memos.find((x) => x.id === id);
     if (!m || sttJobs.has(id)) return;
-    if (!window.Worker || !(window.OfflineAudioContext || window.webkitOfflineAudioContext)) {
-      toast('이 브라우저는 음성 파일 변환을 지원하지 않아요. 최신 Chrome이나 Safari에서 열어 주세요.');
+    if (!sttSupported()) {
+      if (!auto) toast('이 브라우저는 음성 파일 변환을 지원하지 않아요. 최신 Chrome이나 Safari에서 열어 주세요.');
       return;
     }
-    const model = $('sttModel').value;
+    if (auto && autoBlocked) return;
+    if (!auto) autoBlocked = false;
     setJob(id, '앞의 변환이 끝나길 기다리는 중…');
     render();
     sttQueue = sttQueue.then(async () => {
       try {
+        if (auto && autoBlocked) return;
+        await waitUntilNotRecording();
+        if (!memos.some((x) => x.id === id)) return;
         setJob(id, '오디오 읽는 중…');
         const audio = await decodeTo16k(m.blob);
-        const text = await runWorker(audio, model, id);
+        const text = await runWorker(audio, $('sttModel').value, id);
         if (openId === id) commitEdits();
         const cur = memos.find((x) => x.id === id);
         if (!cur) return;
-        if (!text) { toast('알아들을 수 있는 말이 없었어요.'); return; }
-        // Keep whatever is already in the note and add the result below it.
-        cur.text = cur.text && cur.text.trim() ? cur.text.trimEnd() + '\n\n[음성 변환]\n' + text : text;
+        applyTranscript(cur, text);
+        cur.sttDone = true;
+        cur.sttFailed = false;
         try { await store.put(cur); } catch {}
-        if (openId === id) $('dNote').value = cur.text;
-        toast('텍스트로 변환했어요.');
+        if (openId === id) $('dNote').value = cur.text || '';
+        if (!text) toast('알아들을 수 있는 말이 없었어요.');
+        else if (!auto || openId === id) toast('텍스트로 변환했어요.');
       } catch (e) {
-        const msg = String(e && e.message);
-        toast(/fetch|network|load|import|module/i.test(msg)
-          ? '변환 모델을 내려받지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.'
-          : /decode|EncodingError|Unable/i.test(msg)
-            ? '이 오디오 형식은 이 브라우저에서 읽을 수 없어요.'
-            : '변환하지 못했어요. 기기 메모리가 부족하면 "빠르게"를 골라 주세요.');
+        await handleSttError(id, auto, String(e && e.message));
       } finally {
         sttJobs.delete(id);
         renderStt();
         render();
       }
     });
+  }
+
+  // Replace text that only came from live dictation; otherwise keep the person's note and add below it.
+  function applyTranscript(m, text) {
+    if (!text) return;
+    const current = (m.text || '').trim();
+    const untouched = !current || current === (m.autoText || '').trim();
+    m.text = untouched ? text : m.text.trimEnd() + '\n\n[음성 변환]\n' + text;
+    if (untouched) m.autoText = text;
+  }
+
+  async function handleSttError(id, auto, msg) {
+    if (isNetworkError(msg)) {
+      if (auto && autoBlocked) return;
+      autoBlocked = true;
+      toast(auto
+        ? '변환 모델을 내려받지 못해 자동 변환을 멈췄어요. 인터넷에 연결되면 앱을 다시 열어 주세요.'
+        : '변환 모델을 내려받지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.');
+      return;
+    }
+    // A file that can't be read or converted won't succeed next time either; skip it in automatic runs.
+    const cur = memos.find((x) => x.id === id);
+    if (cur) { cur.sttFailed = true; try { await store.put(cur); } catch {} }
+    toast(/decode|EncodingError|Unable/i.test(msg)
+      ? '이 오디오 형식은 이 브라우저에서 읽을 수 없어요.'
+      : '변환하지 못했어요. 기기 메모리가 부족하면 "빠르게"를 골라 주세요.');
   }
   $('sttBtn').onclick = () => transcribe(openId);
 
@@ -912,6 +972,7 @@ label.field { font-size: 12px; font-weight: 600; letter-spacing: .06em; color: v
   (async () => {
     try { memos = (await store.all()) || []; } catch { memos = []; }
     render();
+    queuePending();
     try { await navigator.storage?.persist?.(); } catch {}
   })();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
