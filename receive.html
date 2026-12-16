@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>자료받기 · 소리수첩</title>
+<meta name="description" content="휴대폰의 사진과 파일을 서버를 거치지 않고 PC로 바로 보냅니다.">
+<meta name="theme-color" content="#f3f1ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16191d" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: PC side is a two-column desk (pairing code left, incoming tray right); phone side is one column. */
+:root {
+  --bg: #f3f1ec;
+  --surface: #ffffff;
+  --ink: #1d2126;
+  --muted: #6b6f74;
+  --line: #e1ddd4;
+  --accent: #2f5d50;
+  --accent-ink: #ffffff;
+  --ok: #2f7d4f;
+  --warn: #b5541c;
+  --font-body: "IBM Plex Sans KR", system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --radius: 14px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191d;
+    --surface: #1f2328;
+    --ink: #eceae5;
+    --muted: #9a9ea3;
+    --line: #2e3338;
+    --accent: #7fb8a6;
+    --accent-ink: #10201b;
+    --ok: #7cc79a;
+    --warn: #f0a06a;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html, body { min-height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.55 var(--font-body);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+}
+[hidden] { display: none !important; }
+button, a.btn { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; text-decoration: none; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:disabled { opacity: .45; cursor: default; }
+
+.page {
+  max-width: 980px;
+  margin: 0 auto;
+  padding-top: calc(20px + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(40px + env(safe-area-inset-bottom, 0px));
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 20px;
+}
+.top { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.top h1 { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; text-wrap: balance; }
+.top p { margin: 4px 0 0; color: var(--muted); }
+.back { color: var(--muted); font-size: 14px; text-decoration: none; }
+.back:hover { color: var(--ink); }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 44px; padding: 0 18px; border-radius: 22px; font-weight: 600; font-size: 15px;
+  border: 1px solid var(--line); background: var(--surface);
+}
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn.small { height: 34px; padding: 0 14px; font-size: 13px; }
+.btn:not(:disabled):active { transform: translateY(1px); }
+.link { color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+
+.status { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); }
+.status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.status.live::before { background: var(--ok); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 20%, transparent); }
+.status.wait::before { background: var(--warn); animation: blink 1.2s ease-in-out infinite; }
+.status.bad::before { background: var(--warn); }
+@keyframes blink { 50% { opacity: .3; } }
+
+/* PC: receive */
+.desk { display: grid; grid-template-columns: minmax(260px, 320px) 1fr; gap: 20px; align-items: start; }
+@media (max-width: 760px) { .desk { grid-template-columns: 1fr; } }
+.pair { background: var(--surface); border-radius: var(--radius); padding: 20px; display: flex; flex-direction: column; gap: 14px; border: 1px solid var(--line); }
+.qr { background: #ffffff; border-radius: 10px; padding: 10px; width: 100%; max-width: 260px; aspect-ratio: 1; margin: 0 auto; display: grid; place-items: center; }
+.qr svg { width: 100%; height: 100%; display: block; }
+.code-label { font-size: 12px; font-weight: 600; letter-spacing: .08em; color: var(--muted); text-align: center; }
+.code { font-family: var(--font-mono); font-size: 36px; letter-spacing: .12em; text-align: center; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.steps { margin: 0; padding-left: 20px; color: var(--muted); font-size: 14px; display: flex; flex-direction: column; gap: 4px; }
+.pair .status { justify-content: center; }
+
+.tray { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.tray-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.tray-head h2 { margin: 0; font-size: 18px; }
+.tray-head .sum { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.tray-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.files { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.file { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+.thumb { aspect-ratio: 4 / 3; max-width: 100%; background: var(--bg); display: grid; place-items: center; color: var(--muted); font-family: var(--font-mono); font-size: 13px; text-transform: uppercase; }
+.thumb { position: relative; overflow: hidden; }
+.thumb img, .thumb video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.file .info { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.file .name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file .meta { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.file .meta a { color: var(--accent); font-weight: 600; text-decoration: none; }
+.bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .15s linear; }
+.file.saved .meta a::after { content: " ✓"; }
+.empty { border: 1.5px dashed var(--line); border-radius: var(--radius); padding: 40px 20px; text-align: center; color: var(--muted); }
+.empty strong { display: block; color: var(--ink); font-size: 16px; margin-bottom: 4px; }
+.note { font-size: 13px; color: var(--muted); margin: 0; }
+
+/* Phone: send */
+.send { max-width: 520px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+.panel h2 { margin: 0; font-size: 17px; }
+.code-in { display: flex; gap: 8px; }
+.code-in input {
+  flex: 1; min-width: 0; height: 52px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg);
+  font-family: var(--font-mono); font-size: 26px; letter-spacing: .2em; text-align: center; color: var(--ink);
+}
+.pickers { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pickers .btn { height: 64px; border-radius: 14px; flex-direction: column; gap: 2px; }
+.pickers .btn small { font-weight: 400; font-size: 12px; opacity: .8; }
+.queue { display: flex; flex-direction: column; gap: 10px; }
+.q { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; font-size: 14px; }
+.q .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.q .st { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.q.done .st { color: var(--ok); font-weight: 600; }
+.q.fail .st { color: var(--warn); font-weight: 600; }
+.q .bar { grid-column: 1 / -1; }
+.err { color: var(--warn); font-size: 14px; margin: 0; }
+
+.toast {
+  position: fixed; left: 50%; transform: translateX(-50%); z-index: 60;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 20px; font-size: 14px;
+  max-width: calc(100% - 32px); text-align: center;
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <div>
+      <a class="back" href="./">← 소리수첩</a>
+      <h1 id="heading">자료받기</h1>
+      <p id="lede">휴대폰의 사진과 파일을 이 PC로 바로 받습니다.</p>
+    </div>
+    <button class="btn small" id="switchBtn"></button>
+  </header>
+
+  <!-- PC: receive -->
+  <section id="recvView" hidden>
+    <div class="desk">
+      <aside class="pair">
+        <div class="qr" id="qr" aria-label="휴대폰으로 찍을 QR 코드"></div>
+        <div>
+          <div class="code-label">연결 번호</div>
+          <div class="code" id="code">······</div>
+        </div>
+        <span class="status wait" id="recvStatus">연결 준비 중</span>
+        <ol class="steps">
+          <li>휴대폰 카메라로 QR 코드를 찍어 링크를 엽니다.</li>
+          <li>또는 휴대폰에서 이 페이지를 열고 연결 번호를 입력합니다.</li>
+          <li>보낼 사진이나 파일을 고르면 오른쪽에 도착합니다.</li>
+        </ol>
+      </aside>
+      <section class="tray" aria-label="받은 자료">
+        <div class="tray-head">
+          <div>
+            <h2>받은 자료</h2>
+            <div class="sum" id="sum">아직 없음</div>
+          </div>
+          <div class="tray-actions">
+            <button class="btn small primary" id="zipBtn" disabled>모두 저장 (ZIP)</button>
+            <button class="btn small" id="clearBtn" disabled>비우기</button>
+          </div>
+        </div>
+        <div class="files" id="files"></div>
+        <div class="empty" id="emptyTray">
+          <strong>휴대폰에서 보내면 여기에 나타나요</strong>
+          사진은 미리보기로, 다른 파일은 종류와 크기로 보여 드려요.
+        </div>
+        <p class="note">파일은 서버에 올라가지 않고 휴대폰에서 이 PC로 바로 전송됩니다. 이 창을 닫으면 받은 자료가 사라지니 먼저 저장하세요.</p>
+      </section>
+    </div>
+  </section>
+
+  <!-- Phone: send -->
+  <section id="sendView" class="send" hidden>
+    <div class="panel" id="joinPanel">
+      <h2>PC의 연결 번호</h2>
+      <p class="note">PC에서 이 페이지를 열면 나오는 6자리 번호를 입력하세요. QR 코드를 찍었다면 자동으로 채워져요.</p>
+      <form class="code-in" id="joinForm" autocomplete="off">
+        <input id="codeIn" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" aria-label="연결 번호 6자리">
+        <button class="btn primary" type="submit">연결</button>
+      </form>
+      <span class="status" id="sendStatus">연결 전</span>
+      <p class="err" id="joinErr" hidden></p>
+    </div>
+    <div class="panel" id="pickPanel" hidden>
+      <h2>보낼 자료 고르기</h2>
+      <div class="pickers">
+        <button class="btn primary" id="pickMedia">사진·동영상<small>갤러리에서</small></button>
+        <button class="btn" id="pickFiles">파일<small>문서, 압축 등</small></button>
+      </div>
+      <input type="file" id="mediaIn" accept="image/*,video/*" multiple hidden>
+      <input type="file" id="filesIn" multiple hidden>
+      <p class="note">보내는 동안 이 화면을 켜 두세요. 다른 앱으로 넘어가면 전송이 멈출 수 있어요.</p>
+      <div class="queue" id="queue"></div>
+    </div>
+  </section>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const ID_PREFIX = 'sorisuchup-recv-';
+  const CODE_LEN = 6;
+  const MAX_CHUNK = 64 * 1024;
+  const HIGH_WATER = 4 * 1024 * 1024;
+  const CODE_KEY = 'recvCode';
+  // Tests point this at a local signalling server; the public PeerJS server is used otherwise.
+  const peerOptions = () => window.PEER_OPTIONS || { debug: 0 };
+
+  const fmtSize = (n) => {
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(0) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  };
+  const extOf = (name) => (/\.([a-z0-9]{1,5})$/i.exec(name || '') || [, '파일'])[1];
+  const randomCode = () => String(Math.floor(Math.random() * 10 ** CODE_LEN)).padStart(CODE_LEN, '0');
+  const isCode = (s) => new RegExp(`^\\d{${CODE_LEN}}$`).test(s);
+  const pretty = (code) => code.slice(0, 3) + ' ' + code.slice(3);
+
+  let toastTimer;
+  const toast = (msg) => {
+    const el = $('toast');
+    el.textContent = msg; el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 3000);
+  };
+  const setStatus = (el, text, kind) => { el.textContent = text; el.className = 'status ' + (kind || ''); };
+  const storage = {
+    get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+  };
+
+  const libsMissing = () => typeof window.Peer !== 'function';
+
+  // A closed tab or lost network can leave the data channel looking open for a long time;
+  // watch the underlying connection and close ours once it has been gone for a few seconds.
+  const DROP_GRACE_MS = 3000;
+  function watchDrop(c) {
+    const pc = c.peerConnection;
+    if (!pc) return;
+    const gone = () => ['failed', 'closed', 'disconnected'].includes(pc.iceConnectionState);
+    pc.addEventListener('iceconnectionstatechange', () => {
+      if (gone()) setTimeout(() => { if (gone() && c.open) c.close(); }, DROP_GRACE_MS);
+    });
+  }
+
+  /* ---------- view switching ---------- */
+  const hashCode = () => (isCode(location.hash.slice(1)) ? location.hash.slice(1) : '');
+  const prefersSend = () => !!hashCode() || matchMedia('(pointer: coarse)').matches;
+  let view = '';
+
+  function show(next) {
+    view = next;
+    const sending = next === 'send';
+    $('sendView').hidden = !sending;
+    $('recvView').hidden = sending;
+    $('heading').textContent = sending ? 'PC로 보내기' : '자료받기';
+    $('lede').textContent = sending
+      ? '사진과 파일을 서버를 거치지 않고 PC로 바로 보냅니다.'
+      : '휴대폰의 사진과 파일을 이 PC로 바로 받습니다.';
+    $('switchBtn').textContent = sending ? '이 기기에서 받기' : '이 기기에서 보내기';
+    if (sending) startSend(); else startReceive();
+  }
+  $('switchBtn').onclick = () => show(view === 'send' ? 'recv' : 'send');
+
+  /* ======================= receive (PC) ======================= */
+  let recvPeer = null;
+  const received = [];
+
+  function startReceive() {
+    if (recvPeer) return;
+    if (libsMissing()) { setStatus($('recvStatus'), '연결 도구를 불러오지 못했어요. 인터넷 연결을 확인하고 새로고침하세요.', 'bad'); return; }
+    openReceiver(storage.get(CODE_KEY) || randomCode(), 0);
+  }
+
+  function openReceiver(code, attempt) {
+    setStatus($('recvStatus'), '연결 준비 중', 'wait');
+    const peer = new Peer(ID_PREFIX + code, peerOptions());
+    recvPeer = peer;
+    peer.on('open', () => {
+      storage.set(CODE_KEY, code);
+      $('code').textContent = pretty(code);
+      drawQr(code);
+      setStatus($('recvStatus'), '휴대폰 연결을 기다리는 중', 'wait');
+    });
+    peer.on('connection', acceptPhone);
+    peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
+    peer.on('error', (e) => {
+      if (e.type === 'unavailable-id' && attempt < 5) {
+        // The saved number is in use (for example in another tab); pick a new one.
+        peer.destroy();
+        openReceiver(randomCode(), attempt + 1);
+        return;
+      }
+      if (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error') {
+        setStatus($('recvStatus'), '연결 서버에 닿지 않아요. 인터넷 연결을 확인하세요.', 'bad');
+      }
+    });
+  }
+
+  function drawQr(code) {
+    const url = location.href.split('#')[0] + '#' + code;
+    if (typeof window.qrcode !== 'function') { $('qr').textContent = url; return; }
+    const qr = window.qrcode(0, 'M');
+    qr.addData(url);
+    qr.make();
+    // The SVG comes from the library and only encodes this page's own URL.
+    $('qr').innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+    $('qr').title = url;
+  }
+
+  let phones = 0;
+  function acceptPhone(conn) {
+    let current = null;
+    conn.on('open', () => {
+      watchDrop(conn);
+      phones++;
+      setStatus($('recvStatus'), phones > 1 ? `휴대폰 ${phones}대와 연결됨` : '휴대폰과 연결됨', 'live');
+      toast('휴대폰이 연결됐어요.');
+    });
+    conn.on('data', (data) => {
+      if (typeof data === 'string') {
+        let msg;
+        try { msg = JSON.parse(data); } catch { return; }
+        if (msg.t === 'file') current = beginFile(msg);
+        else if (msg.t === 'end' && current) { finishFile(current, conn); current = null; }
+        return;
+      }
+      if (current && data instanceof ArrayBuffer) addChunk(current, data);
+    });
+    conn.on('close', () => {
+      phones = Math.max(0, phones - 1);
+      if (current) failFile(current);
+      setStatus($('recvStatus'), phones ? `휴대폰 ${phones}대와 연결됨` : '휴대폰 연결을 기다리는 중', phones ? 'live' : 'wait');
+    });
+  }
+
+  function beginFile(msg) {
+    const size = Math.max(0, Number(msg.size) || 0);
+    const item = {
+      id: String(msg.id), name: String(msg.name || '이름 없는 파일').slice(0, 200), type: String(msg.type || ''),
+      size, got: 0, chunks: [], blob: null, url: '', saved: false, el: null,
+    };
+    item.el = fileCard(item);
+    $('files').prepend(item.el);
+    received.push(item);
+    updateTray();
+    return item;
+  }
+
+  function addChunk(item, buf) {
+    item.chunks.push(buf);
+    item.got += buf.byteLength;
+    const pct = item.size ? Math.min(100, (item.got / item.size) * 100) : 100;
+    item.el.querySelector('.bar i').style.width = pct + '%';
+    item.el.querySelector('.size').textContent = `${fmtSize(item.got)} / ${fmtSize(item.size)}`;
+  }
+
+  function finishFile(item, conn) {
+    item.blob = new Blob(item.chunks, { type: item.type });
+    item.chunks = [];
+    if (item.blob.size !== item.size) { failFile(item); return; }
+    item.url = URL.createObjectURL(item.blob);
+    const thumb = item.el.querySelector('.thumb');
+    if (/^image\//.test(item.type)) {
+      const img = new Image(); img.alt = ''; img.src = item.url; img.loading = 'lazy';
+      img.onerror = () => { img.remove(); thumb.textContent = extOf(item.name); };
+      thumb.textContent = ''; thumb.append(img);
+    } else if (/^video\//.test(item.type)) {
+      const v = document.createElement('video'); v.src = item.url + '#t=0.1'; v.muted = true; v.preload = 'metadata';
+      thumb.textContent = ''; thumb.append(v);
+    }
+    item.el.querySelector('.bar').remove();
+    item.el.querySelector('.size').textContent = fmtSize(item.size);
+    const a = document.createElement('a');
+    a.href = item.url; a.download = item.name; a.textContent = '저장';
+    a.onclick = () => { item.saved = true; item.el.classList.add('saved'); };
+    item.el.querySelector('.meta').append(a);
+    try { conn.send(JSON.stringify({ t: 'ack', id: item.id })); } catch {}
+    updateTray();
+  }
+
+  function failFile(item) {
+    item.chunks = [];
+    const st = item.el.querySelector('.size');
+    st.textContent = '받다가 끊겼어요';
+    st.style.color = 'var(--warn)';
+    item.failed = true;
+    updateTray();
+  }
+
+  function fileCard(item) {
+    const el = document.createElement('article');
+    el.className = 'file';
+    el.innerHTML = '<div class="thumb"></div><div class="info"><div class="name"></div><div class="meta"><span class="size"></span></div><div class="bar"><i></i></div></div>';
+    el.querySelector('.thumb').textContent = extOf(item.name);
+    el.querySelector('.name').textContent = item.name;
+    el.querySelector('.name').title = item.name;
+    el.querySelector('.size').textContent = `0 B / ${fmtSize(item.size)}`;
+    return el;
+  }
+
+  const ready = () => received.filter((x) => x.blob && !x.failed);
+  function updateTray() {
+    const done = ready();
+    const total = done.reduce((s, x) => s + x.size, 0);
+    const busy = received.length - done.length - received.filter((x) => x.failed).length;
+    $('sum').textContent = received.length
+      ? `${done.length}개 · ${fmtSize(total)}` + (busy > 0 ? ` · ${busy}개 받는 중` : '')
+      : '아직 없음';
+    $('emptyTray').hidden = received.length > 0;
+    $('zipBtn').disabled = done.length === 0;
+    $('clearBtn').disabled = received.length === 0;
+  }
+
+  // Each file name appears once inside the ZIP, even when the phone sent two photos with the same name.
+  function uniqueNames(items) {
+    const seen = new Map();
+    return items.map((x) => {
+      const n = seen.get(x.name) || 0;
+      seen.set(x.name, n + 1);
+      if (!n) return x.name;
+      const dot = x.name.lastIndexOf('.');
+      return dot > 0 ? `${x.name.slice(0, dot)} (${n})${x.name.slice(dot)}` : `${x.name} (${n})`;
+    });
+  }
+
+  let jszipLoading = null;
+  const loadJsZip = () => jszipLoading || (jszipLoading = new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js';
+    s.onload = () => res(window.JSZip);
+    s.onerror = () => { jszipLoading = null; rej(new Error('jszip')); };
+    document.head.append(s);
+  }));
+
+  $('zipBtn').onclick = async () => {
+    const items = ready();
+    if (!items.length) return;
+    $('zipBtn').disabled = true;
+    $('zipBtn').textContent = 'ZIP 만드는 중…';
+    try {
+      const JSZip = await loadJsZip();
+      const zip = new JSZip();
+      uniqueNames(items).forEach((name, i) => zip.file(name, items[i].blob));
+      // Photos and videos are already compressed, so store them as-is to keep this fast.
+      const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+      const d = new Date();
+      const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = `휴대폰자료-${stamp}.zip`;
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      items.forEach((x) => { x.saved = true; x.el.classList.add('saved'); });
+    } catch {
+      toast('ZIP을 만들지 못했어요. 파일을 하나씩 저장해 주세요.');
+    } finally {
+      $('zipBtn').textContent = '모두 저장 (ZIP)';
+      updateTray();
+    }
+  };
+
+  let clearArmed = false;
+  $('clearBtn').onclick = () => {
+    const unsaved = received.some((x) => x.blob && !x.saved);
+    if (unsaved && !clearArmed) {
+      clearArmed = true;
+      $('clearBtn').textContent = '저장 안 한 자료도 비우기';
+      setTimeout(() => { clearArmed = false; $('clearBtn').textContent = '비우기'; }, 4000);
+      return;
+    }
+    clearArmed = false;
+    $('clearBtn').textContent = '비우기';
+    received.filter((x) => x.blob || x.failed).forEach((x) => { if (x.url) URL.revokeObjectURL(x.url); x.el.remove(); });
+    for (let i = received.length - 1; i >= 0; i--) if (received[i].blob || received[i].failed) received.splice(i, 1);
+    updateTray();
+  };
+
+  // Tell connected phones right away when this page goes away.
+  window.addEventListener('pagehide', () => { if (recvPeer) recvPeer.destroy(); });
+  window.addEventListener('beforeunload', (e) => {
+    if (received.some((x) => x.blob && !x.saved)) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  /* ======================= send (phone) ======================= */
+  let sendPeer = null;
+  let conn = null;
+  let sending = Promise.resolve();
+  let wake = null;
+  const pending = new Map();
+
+  function startSend() {
+    const code = hashCode();
+    if (code) { $('codeIn').value = code; connectTo(code); }
+    else setTimeout(() => $('codeIn').focus(), 50);
+  }
+
+  $('codeIn').addEventListener('input', () => { $('codeIn').value = $('codeIn').value.replace(/\D/g, '').slice(0, CODE_LEN); });
+  $('joinForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const code = $('codeIn').value.trim();
+    if (!isCode(code)) { showJoinErr(`연결 번호는 숫자 ${CODE_LEN}자리예요.`); return; }
+    connectTo(code);
+  });
+  const showJoinErr = (msg) => { $('joinErr').textContent = msg; $('joinErr').hidden = !msg; };
+
+  function connectTo(code) {
+    showJoinErr('');
+    if (libsMissing()) { showJoinErr('연결 도구를 불러오지 못했어요. 인터넷 연결을 확인하고 새로고침하세요.'); return; }
+    if (conn) { try { conn.close(); } catch {} conn = null; }
+    setStatus($('sendStatus'), `${pretty(code)}에 연결하는 중`, 'wait');
+    const go = () => {
+      const c = sendPeer.connect(ID_PREFIX + code, { reliable: true, serialization: 'raw' });
+      conn = c;
+      c.on('open', () => {
+        if (conn !== c) return;
+        watchDrop(c);
+        setStatus($('sendStatus'), `PC(${pretty(code)})와 연결됨`, 'live');
+        $('pickPanel').hidden = false;
+        if (location.hash.slice(1) !== code) history.replaceState(null, '', '#' + code);
+      });
+      c.on('data', (data) => {
+        let msg; try { msg = JSON.parse(data); } catch { return; }
+        if (msg.t === 'ack' && pending.has(msg.id)) { pending.get(msg.id)(); pending.delete(msg.id); }
+      });
+      c.on('close', () => {
+        if (conn !== c) return;
+        conn = null;
+        setStatus($('sendStatus'), 'PC와 연결이 끊겼어요. 다시 연결을 눌러 주세요.', 'bad');
+        pending.forEach((fn) => fn(false)); pending.clear();
+      });
+    };
+    if (sendPeer && sendPeer.open) { go(); return; }
+    if (sendPeer) sendPeer.destroy();
+    sendPeer = new Peer(peerOptions());
+    sendPeer.on('open', go);
+    sendPeer.on('error', (e) => {
+      if (e.type === 'peer-unavailable') {
+        setStatus($('sendStatus'), '연결 전', '');
+        showJoinErr('그 번호의 PC를 찾지 못했어요. PC에서 자료받기 페이지가 열려 있는지, 번호가 맞는지 확인하세요.');
+      } else if (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error') {
+        setStatus($('sendStatus'), '연결 전', 'bad');
+        showJoinErr('연결 서버에 닿지 않아요. 인터넷 연결을 확인하세요.');
+      }
+    });
+  }
+
+  $('pickMedia').onclick = () => $('mediaIn').click();
+  $('pickFiles').onclick = () => $('filesIn').click();
+  for (const id of ['mediaIn', 'filesIn']) {
+    $(id).addEventListener('change', () => {
+      const files = [...$(id).files];
+      $(id).value = '';
+      files.forEach(queueFile);
+    });
+  }
+
+  function queueFile(file) {
+    const row = document.createElement('div');
+    row.className = 'q';
+    row.innerHTML = '<span class="name"></span><span class="st">대기 중</span><div class="bar"><i></i></div>';
+    row.querySelector('.name').textContent = file.name;
+    $('queue').append(row);
+    sending = sending.then(() => sendFile(file, row));
+  }
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function waitForRoom(c) {
+    const dc = c.dataChannel;
+    while (c.open && (c.bufferSize > 0 || (dc && dc.bufferedAmount > HIGH_WATER))) await sleep(15);
+  }
+  function chunkSize(c) {
+    const max = c.peerConnection && c.peerConnection.sctp && c.peerConnection.sctp.maxMessageSize;
+    return Math.max(16 * 1024, Math.min(MAX_CHUNK, max || 16 * 1024));
+  }
+
+  async function sendFile(file, row) {
+    const st = row.querySelector('.st');
+    const bar = row.querySelector('.bar i');
+    const c = conn;
+    if (!c || !c.open) { row.classList.add('fail'); st.textContent = 'PC와 연결되지 않음'; return; }
+    try { wake = wake || await navigator.wakeLock?.request('screen'); } catch {}
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const acked = new Promise((res) => pending.set(id, (ok = true) => res(ok)));
+    try {
+      c.send(JSON.stringify({ t: 'file', id, name: file.name, size: file.size, type: file.type }));
+      const step = chunkSize(c);
+      for (let off = 0; off < file.size; off += step) {
+        await waitForRoom(c);
+        if (!c.open) throw new Error('closed');
+        c.send(await file.slice(off, off + step).arrayBuffer());
+        const sent = Math.min(file.size, off + step);
+        bar.style.width = (sent / file.size) * 100 + '%';
+        st.textContent = `${Math.round((sent / file.size) * 100)}%`;
+      }
+      c.send(JSON.stringify({ t: 'end', id }));
+      st.textContent = 'PC가 받는 중…';
+      if (!(await acked)) throw new Error('closed');
+      row.classList.add('done');
+      bar.style.width = '100%';
+      st.textContent = '보냄';
+    } catch {
+      pending.delete(id);
+      row.classList.add('fail');
+      st.textContent = '보내지 못함';
+    } finally {
+      if (![...$('queue').children].some((r) => !r.classList.contains('done') && !r.classList.contains('fail'))) {
+        try { await wake?.release(); } catch {}
+        wake = null;
+      }
+    }
+  }
+
+  window.addEventListener('hashchange', () => { if (hashCode()) { if (view !== 'send') show('send'); else startSend(); } });
+
+  show(prefersSend() ? 'send' : 'recv');
+})();
+</script>
+</body>
+</html>
